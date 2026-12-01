@@ -1,5 +1,12 @@
+"""
+Tests of the explanations EQL records for the instances a query infers.
+"""
+
+from __future__ import annotations
+
 import gc
 import operator
+from copy import deepcopy
 from dataclasses import dataclass
 
 import pytest
@@ -23,11 +30,24 @@ from krrood.entity_query_language.factories import (
     variable,
     a,
     an,
+    exists,
 )
 from krrood.entity_query_language.operators.comparator import Comparator
+from krrood.entity_query_language.operators.core_logical_operators import (
+    AND,
+    OR,
+    Not,
+)
 from krrood.entity_query_language.query.query import Query
 from krrood.entity_query_language.query_graph import QueryGraph
 from krrood.symbol_graph.symbol_graph import Symbol
+from ..dataset.rule_tree_domains import (
+    Birth,
+    Child,
+    ChildLabel,
+    Verdict,
+    Voter,
+)
 from ..dataset.semantic_world_like_classes import (
     Handle,
     PrismaticConnection,
@@ -36,12 +56,12 @@ from ..dataset.semantic_world_like_classes import (
 )
 
 
-@dataclass(unsafe_hash=True)
+@dataclass(kw_only=True, unsafe_hash=True)
 class Person(Symbol):
     name: str
 
 
-@dataclass(unsafe_hash=True)
+@dataclass(kw_only=True, unsafe_hash=True)
 class Item(Symbol):
     value: int
 
@@ -181,6 +201,43 @@ def test_explain_inference_deeply_nested():
     assert "level_3" in explanation_with_trace
 
 
+def test_query_root_resolves_to_the_evaluating_query_for_a_variable_reused_across_two_queries():
+    """
+    An inference variable reused as the selected variable of two independent queries
+    must have its ``InferenceExplanation.query_root`` resolved to whichever query is
+    actually evaluating, not to whichever query first attached the variable to the DAG.
+
+    ``register_inference`` filled in ``query_root`` from ``variable_node._root_`` — a
+    walk up the variable's structural, first-attachment-wins ``_parent_`` chain. A
+    variable reused as the selected variable of a second, independent query gains an
+    extra parent, but its primary ``_parent_`` still points at whichever query embedded
+    it first, so the recorded ``query_root`` silently pointed at the stale, unrelated
+    first query instead of the query whose own evaluation actually produced the
+    instance.
+    """
+    person_var = inference(Person)(name="Alice")
+
+    first_query = entity(person_var)
+    first_results = list(first_query.evaluate())
+    assert len(first_results) == 1
+    assert len(person_var._parents_) >= 2, (
+        "person_var must already be multi-parented after the first query for this to exercise the bug"
+    )
+
+    second_query = entity(person_var)
+    second_results = list(second_query.evaluate())
+    assert len(second_results) == 1
+    alice = second_results[0]
+
+    explanation = explain_inference(alice)
+    assert explanation is not None
+    assert explanation.query_root is second_query._root_, (
+        "query_root must be resolved from the query that is actually evaluating "
+        "(second_query), not from whichever query first attached person_var to the DAG "
+        "(first_query)"
+    )
+
+
 def test_query_stack_tracking():
     """
     Test that Query objects automatically record their creation stack.
@@ -227,9 +284,9 @@ def test_variable_stack_tracking():
 
     v = variable_from([1, 2, 3])
 
-    assert monitored.is_monitored(v)
-    assert isinstance(monitored.get_stack(v), CallStack)
-    filenames = [f.filename for f in monitored.get_stack(v)]
+    assert monitored.is_monitored(target=v)
+    assert isinstance(monitored.get_stack(instance=v), CallStack)
+    filenames = [f.filename for f in monitored.get_stack(instance=v)]
     assert any("test_explanation.py" in f for f in filenames)
 
 
@@ -268,6 +325,16 @@ def _get_true_results(query: Query):
     """
     query.build()
     return list(query._true_results_())
+
+
+def _get_satisfied_names(ids, condition_root):
+    """
+    Get expression names from satisfied condition IDs by traversing the condition tree.
+    """
+    return {
+        expression._name_
+        for expression in condition_root._subtree_expressions_with_ids_(ids=ids)
+    }
 
 
 def test_satisfied_conditions_simple():
@@ -364,6 +431,27 @@ def test_satisfied_conditions_or_first_true():
     assert set(result.satisfied_condition_ids) == {condition._id_, greater._id_}
 
 
+def test_satisfied_conditions_exclude_a_short_circuited_operator():
+    """
+    A whole operator skipped by a short-circuit is not satisfied.
+
+    The operand-level cases above only pin a skipped comparator; an operator that was
+    never evaluated must be excluded on the same grounds, since it made no truth claim
+    for this evaluation at all.
+    """
+    val = variable_from([6])
+    query = entity(val).where(or_(val > 5, and_(val < 10, val != 0)))
+
+    true_results = _get_true_results(query)
+    assert len(true_results) == 1
+
+    satisfied = val._conditions_root_._subtree_expressions_with_ids_(
+        ids=true_results[0].satisfied_condition_ids
+    )
+    assert any(isinstance(expression, OR) for expression in satisfied)
+    assert not any(isinstance(expression, AND) for expression in satisfied)
+
+
 def test_satisfied_conditions_or_fallback():
     """
     OR with first false, second true: both children evaluated, OR satisfied.
@@ -447,6 +535,47 @@ def test_satisfied_conditions_no_where():
     assert len(true_results) == 2
     for result in true_results:
         assert result.satisfied_condition_ids is None
+
+
+def test_satisfied_conditions_for_bare_condition_shared_with_an_unrelated_query():
+    """
+    A bare (non-Comparator/Predicate/LogicalOperator) condition value that was first
+    attached as a Comparator operand in one query, then reused as the direct where-
+    condition of a second, unrelated query, must still be recorded as satisfied by the
+    second query's own evaluation.
+
+    ``is_condition_participant`` must not rely on the shared node's structural, first-
+    attachment-wins ``_parent_``: that pointer keeps referencing the first (Comparator)
+    parent even after the node gains a second, unrelated parent, so a check based on it
+    answers a question about construction history instead of about the evaluation that
+    is currently running.
+    """
+    flag = variable_from([True])
+    sink = variable_from([1])
+
+    # Attaches `flag` as a Comparator operand first, so its structural primary parent is
+    # the Comparator, not a TruthValueOperator.
+    unrelated_query = entity(sink).where(flag == True)
+    unrelated_query.build()
+
+    # Reuses the same `flag` node as the direct where-condition of a second, independent
+    # query. Structurally `flag` now has two parents, but only the Comparator is primary.
+    target = variable_from([1])
+    query = entity(target).where(flag)
+    query.build()
+    assert len(flag._parents_) == 2, (
+        "flag must be a genuinely shared DAG node for this test to exercise the bug"
+    )
+
+    true_results = _get_true_results(query)
+    assert len(true_results) == 1
+    result = true_results[0]
+
+    assert result.satisfied_condition_ids is not None
+    assert flag._id_ in result.satisfied_condition_ids, (
+        "flag is this query's own where-condition and evaluated true, so it must be "
+        "recorded as satisfied regardless of which query attached it to the DAG first"
+    )
 
 
 # ============================================================
@@ -642,6 +771,85 @@ def test_condition_graph_pipeline_non_symbol():
 # ============================================================
 
 
+def test_query_graph_marks_a_shared_bare_condition_satisfied_from_its_own_query():
+    """
+    A bare condition value reused across two unrelated queries must be classified as a
+    condition participant by whichever query's own ``QueryGraph`` is being built, not by
+    whichever query happened to attach it to the DAG first.
+
+    Mirrors ``test_satisfied_conditions_for_bare_condition_shared_with_an_unrelated_query``
+    for the post-hoc ``QueryGraph`` visualization path: ``construct_graph`` already knows
+    the edge it is visiting (it recurses via each expression's own ``_children_``), so it
+    must not re-derive a possibly-unrelated parent from the shared node's structural
+    ``_parent_``.
+    """
+    flag = variable_from([True])
+    sink = variable_from([1])
+
+    unrelated_query = entity(sink).where(flag == True)
+    unrelated_query.build()
+
+    target = variable_from([1])
+    query = entity(target).where(flag)
+    query.build()
+    assert len(flag._parents_) == 2, (
+        "flag must be a genuinely shared DAG node for this test to exercise the bug"
+    )
+
+    true_results = _get_true_results(query)
+    result = true_results[0]
+
+    query_graph = QueryGraph(
+        query=query, satisfied_condition_ids=result.satisfied_condition_ids
+    )
+    flag_node = query_graph.expression_node_map[flag]
+    assert flag_node.is_satisfied, (
+        "flag is this query's own where-condition and evaluated true, so its QueryNode "
+        "must be marked satisfied regardless of which query attached it to the DAG first"
+    )
+    assert not flag_node.faded
+
+
+def test_query_graph_marks_a_node_reused_at_two_positions_satisfied_regardless_of_visit_order():
+    """
+    A node reused at two positions within one query's own tree -- once as a bare
+    ``TruthValueOperator`` child, once as a ``Comparator`` operand -- is marked
+    satisfied whenever it is in ``satisfied_condition_ids``, whichever of the two
+    positions ``construct_graph`` visits first.
+
+    ``construct_graph`` memoizes exactly one ``QueryNode`` per expression
+    (``expression_node_map``), so any position-dependent term in the satisfaction check
+    would be computed at the first-visited position and then reused for every other one.
+    ``and_(flag == True, flag)`` reaches the ``Comparator`` operand position before the
+    bare ``AND`` child position, so it pins that the classification stays independent of
+    visit order.
+    """
+    flag = variable_from([True])
+    sink = variable_from([1])
+
+    query = entity(sink).where(and_(flag == True, flag))
+    assert len(flag._parents_) == 2, (
+        "flag must be a genuinely shared DAG node for this to exercise the behaviour"
+    )
+
+    true_results = _get_true_results(query)
+    result = true_results[0]
+    assert flag._id_ in result.satisfied_condition_ids, (
+        "flag is directly evaluated as a bare AND condition and is true, so it must be "
+        "recorded as satisfied"
+    )
+
+    query_graph = QueryGraph(
+        query=query, satisfied_condition_ids=result.satisfied_condition_ids
+    )
+    flag_node = query_graph.expression_node_map[flag]
+    assert flag_node.is_satisfied, (
+        "flag's own bare-condition position under AND must be classified as satisfied, "
+        "regardless of whichever position (Comparator operand or bare AND child) "
+        "construct_graph happened to visit first"
+    )
+
+
 def test_query_graph_satisfaction_colors():
     """
     Unsatisfied nodes get red borders; satisfied nodes keep full color and no border.
@@ -657,12 +865,12 @@ def test_query_graph_satisfaction_colors():
     assert explanation is not None
 
     qg = QueryGraph(
-        explanation.query_root,
+        query=explanation.query_root,
         satisfied_condition_ids=explanation.satisfied_condition_ids,
     )
 
     original_colors = {
-        id(node.data): ColorLegend.from_expression(node.data).color
+        id(node.data): ColorLegend.from_expression(expression=node.data).color
         for node in qg.expression_node_map.values()
     }
 
@@ -699,7 +907,7 @@ def test_query_graph_faded_subtree_propagation():
     explanation = explain_inference(results[0])
 
     qg = QueryGraph(
-        explanation.query_root,
+        query=explanation.query_root,
         satisfied_condition_ids=explanation.satisfied_condition_ids,
     )
 
@@ -736,12 +944,12 @@ def test_query_graph_satisfaction_colors_all_satisfied():
     assert explanation is not None
 
     qg = QueryGraph(
-        explanation.query_root,
+        query=explanation.query_root,
         satisfied_condition_ids=explanation.satisfied_condition_ids,
     )
 
     original_colors = {
-        id(node.data): ColorLegend.from_expression(node.data).color
+        id(node.data): ColorLegend.from_expression(expression=node.data).color
         for node in qg.expression_node_map.values()
     }
 
@@ -780,6 +988,10 @@ def test_explanation_condition_graph_and_visualize():
 
 
 def test_nested_rule_explanation(drawer_rule):
+    """
+    The explanation of a drawer lists the comparisons its rule satisfied, each with the
+    values it held for.
+    """
     found_drawers = drawer_rule.tolist()
     explanation = explain_inference(found_drawers[0])
     assert explanation is not None
@@ -804,9 +1016,12 @@ def test_nested_rule_explanation(drawer_rule):
             assert condition.left._attribute_name_ == "child"
             assert condition.left._child_._type_ is FixedConnection
             assert isinstance(bindings[condition.left._child_._id_], FixedConnection)
+    container = found_drawers[0].container
+    handle = found_drawers[0].handle
     assert explanation.get_satisfied_conditions_as_string() == (
-        "(FixedConnection.parent == PrismaticConnection.child)"
-        "\nAND (FixedConnection.child == Handle)"
+        f"((FixedConnection.parent = {container!r}) == "
+        f"(PrismaticConnection.child = {container!r}))"
+        f"\nAND ((FixedConnection.child = {handle!r}) == (Handle = {handle!r}))"
     )
     explanation.condition_graph().visualize(filename="drawer_explanation.pdf")
 
@@ -838,10 +1053,10 @@ def test_explanation_lifecycle_tied_to_instance():
         prismatic_connection = variable(PrismaticConnection, world.connections)
         fixed_connection = a(FixedConnection)(
             parent=prismatic_connection.child, child=handle
-        ).from_(world.connections)
+        ).from_(domain=world.connections)
         drawers = inference(Drawer)(
-            container=fixed_connection.expression.parent,
-            handle=fixed_connection.expression.child,
+            container=fixed_connection.parent,
+            handle=fixed_connection.child,
         ).tolist()
         assert drawers, "Need at least one inferred Drawer for this test"
 
@@ -864,9 +1079,9 @@ def test_explanation_lifecycle_tied_to_instance():
         "likely an InferenceExplanation or a class-level cache holding a strong "
         "reference to a WorldEntity."
     )
-    assert (
-        drawer_ref() is None
-    ), "Drawer should have been garbage-collected together with its World."
+    assert drawer_ref() is None, (
+        "Drawer should have been garbage-collected together with its World."
+    )
 
 
 @pytest.fixture
@@ -876,8 +1091,60 @@ def drawer_rule(doors_and_drawers_world):
     prismatic_connection = variable(PrismaticConnection, world.connections)
     fixed_connection = a(FixedConnection)(
         parent=prismatic_connection.child, child=handle
-    ).from_(world.connections)
+    ).from_(domain=world.connections)
     return inference(Drawer)(
-        container=fixed_connection.expression.parent,
-        handle=fixed_connection.expression.child,
+        container=fixed_connection.parent,
+        handle=fixed_connection.child,
     )
+
+
+# %% copying inferred instances
+
+
+def test_a_copy_of_an_inferred_instance_shares_its_explanation():
+    template = variable(Person, domain=[Person(name="Bob")])
+    (bob,) = entity(inference(Person)(name=template.name)).evaluate()
+
+    copied_bob = deepcopy(bob)
+
+    assert copied_bob is not bob
+    assert copied_bob == bob
+    assert explain_inference(copied_bob) is explain_inference(bob)
+
+
+# %% values and negations in the satisfied conditions
+
+
+def test_a_satisfied_comparison_is_shown_with_the_values_it_held_for():
+    """
+    A satisfied comparison is shown with the value each of its operands held.
+    """
+    child = variable(Child, domain=[Child(name="a", age=30)])
+    labels = an(
+        entity(inference(ChildLabel)(child=child, text="adult")).where(child.age >= 18)
+    ).tolist()
+
+    assert (
+        explain_inference(labels[0]).get_satisfied_conditions_as_string()
+        == "((Child.age = 30) >= 18)"
+    )
+
+
+def test_a_satisfied_negated_exists_is_part_of_the_satisfied_conditions():
+    """
+    A negated exists that held is listed among the satisfied conditions.
+    """
+    alice, bob = Voter(name="alice"), Voter(name="bob")
+    voter = variable(Voter, domain=[alice, bob])
+    birth = variable(Birth, domain=[Birth(voter=bob)])
+    negation = not_(exists(birth, birth.voter == voter))
+    verdicts = an(
+        entity(inference(Verdict)(voter=voter, approves=True)).where(negation)
+    ).tolist()
+
+    satisfied = explain_inference(
+        verdicts[0]
+    ).get_satisfied_conditions_and_their_bindings()
+
+    assert [verdict.voter for verdict in verdicts] == [alice]
+    assert [type(condition.condition) for condition in satisfied] == [Not]

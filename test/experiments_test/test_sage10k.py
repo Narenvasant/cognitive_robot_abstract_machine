@@ -1,37 +1,42 @@
+"""
+The SAGE-10k door-opening demo.
+"""
+
+from semantic_digital_twin.world_description.connections import ScrewAxisConnection
 from copy import deepcopy
 
 import numpy as np
 import pytest
 
-import experiments.orm.ormatic_interface  # type: ignore
-from coraplex.datastructures.dataclasses import Context
-from coraplex.execution_environment import simulated_robot
-from coraplex.plans.factories import execute_single
-from coraplex.robot_plans.actions.core.misc import MoveToReach
 from experiments.sage_10k.sage10k_actions import Sage10kOpenDoor
-from krrood.entity_query_language.backends import ProbabilisticBackend
-from krrood.entity_query_language.factories import a, an
-from krrood.parametrization.parameterizer import UnderspecifiedParameters
-from random_events.variable import Continuous
-from semantic_digital_twin.datastructures.variables import SpatialVariables
+from krrood.parametrization.probabilistic_backend import ProbabilisticBackend
+from semantic_digital_twin.specifications.connections import (
+    ScrewAxisConnectionSpecification,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Wall,
     Door,
     Handle,
-    Hinge,
 )
-from semantic_digital_twin.spatial_types import HomogeneousTransformationMatrix, Pose2D
-from semantic_digital_twin.spatial_types.derivatives import DerivativeMap
-from semantic_digital_twin.spatial_types.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
+from semantic_digital_twin.world_description.derivatives import DerivativeMap
+from krrood_spatial_math.spatial_types import Vector3
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.degree_of_freedom import (
     DegreeOfFreedomLimits,
 )
 from semantic_digital_twin.world_description.geometry import Color, Scale
+from coraplex.plans.executors import PlanExecutor
+from coraplex.plans.context_extensions import RobotAccess, StatementGrounding
+from ..plan_running import run_plan
+from semantic_digital_twin.robots.robot_parts import AbstractRobot
 
 
 @pytest.fixture
 def wall_door_handle_world():
+    """
+    A world with a wall whose entry way holds a door with a handle.
+    """
     world = World.create_with_root_body("map")
 
     with world.modify_world():
@@ -40,7 +45,7 @@ def wall_door_handle_world():
             world=world,
             scale=Scale(0.1, 4, 2),
         )
-        wall.root.visual.dye_shapes(Color(R=0.6, G=0.6, B=0.6))
+        wall.root.visual.dye_shapes(Color.from_rgba(red=0.6, green=0.6, blue=0.6))
 
         door = Door.create_with_new_body_in_world(
             name="door",
@@ -48,10 +53,10 @@ def wall_door_handle_world():
             scale=Scale(0.11, 1, 2),
             world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(z=1.0),
         )
-        door.root.visual.dye_shapes(Color(R=0.55, G=0.27, B=0.07))
+        door.root.visual.dye_shapes(Color.from_rgba(red=0.55, green=0.27, blue=0.07))
 
     with world.modify_world():
-        wall.add(door.entry_way)
+        wall.add(part=door.entry_way)
 
     with world.modify_world():
         handle = Handle.create_with_new_body_in_world(
@@ -65,24 +70,18 @@ def wall_door_handle_world():
             ),
             scale=Scale(0.05, 0.02, 0.2),
         )
-        handle.root.visual.dye_shapes(Color(R=0.8, G=0.8, B=0.1))
-        door.add(handle)
+        handle.root.visual.dye_shapes(Color.from_rgba(red=0.8, green=0.8, blue=0.1))
+        door.add(part=handle)
 
-    world_T_hinge = door.calculate_world_T_hinge_based_on_handle(Vector3.Z())
-    with world.modify_world():
-        hinge = Hinge.create_with_new_body_in_world(
-            name="hinge",
-            world=world,
-            world_root_T_self=world_T_hinge,
-            parent_connection_specification=Hinge.parent_connection_specification(
-                axis=Vector3.Z(),
-                dof_limits=DegreeOfFreedomLimits(
-                    lower=DerivativeMap(position=0.0, velocity=0.0),
-                    upper=DerivativeMap(position=np.pi / 2, velocity=1.0),
-                ),
+    door.mount_on_movable_joint(
+        ScrewAxisConnectionSpecification(
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(axis=Vector3.Z()),
+            dof_limits=DegreeOfFreedomLimits(
+                lower=DerivativeMap(position=0.0, velocity=0.0),
+                upper=DerivativeMap(position=np.pi / 2, velocity=1.0),
             ),
         )
-        door.add(hinge)
+    )
 
     return world, wall, door, handle
 
@@ -93,58 +92,19 @@ def test_door_opening(wall_door_handle_world, _hsr_world_setup, rclpy_node):
     world.merge_world(hsr_copy)
     odom_combined = world.get_body_by_name("odom_combined")
     odom_combined.parent_connection.origin = (
-        HomogeneousTransformationMatrix.from_xyz_rpy(x=1)
-    )
-
-    context = Context.from_world(world, query_backend=ProbabilisticBackend())
-
-    with simulated_robot:
-        execute_single(Sage10kOpenDoor(door), context=context).perform()
-
-    assert np.isclose(
-        door.mechanical_joint.root.parent_connection.position, np.pi / 2, atol=2e-2
-    )
-
-
-def test_translate_free_space_to_where_condition(wall_door_handle_world):
-    from semantic_digital_twin.world_description.graph_of_convex_sets import (
-        navigation_map_at_target,
-        translate_free_space_to_where_condition,
-    )
-
-    world, wall, door, handle = wall_door_handle_world
-
-    # Create navigation map at target (handle)
-    gcs = navigation_map_at_target(target=handle.root)
-
-    # Create a variable for the robot
-
-    query = a(MoveToReach)(
-        target_pose_offset_robot=a(Pose2D)(x=..., y=..., yaw=..., reference_frame=None),
-    )
-
-    # Translate free space to where condition
-    where_condition = translate_free_space_to_where_condition(
-        gcs.free_space_event,
-        query.expression,
-        x_variable_name="MoveToReach.target_pose_offset_robot.x",
-        y_variable_name="MoveToReach.target_pose_offset_robot.y",
-    )
-
-    query = query.where(where_condition)
-    parameters = UnderspecifiedParameters(query)
-    # assert that the parameters truncation event is the same as the free space
-
-    result_to_compare = (
-        parameters.truncation_assignments_from_where_conditions.update_variables(
-            {
-                Continuous(
-                    "MoveToReach.target_pose_offset_robot.x"
-                ): SpatialVariables.x.value,
-                Continuous(
-                    "MoveToReach.target_pose_offset_robot.y"
-                ): SpatialVariables.y.value,
-            }
+        HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=1, reference_frame=odom_combined.parent_kinematic_structure_entity
         )
     )
-    assert result_to_compare == gcs.free_space_event.marginal(SpatialVariables.xy)
+
+    robot = world.get_semantic_annotations_by_type(AbstractRobot)[0]
+
+    run_plan(
+        Sage10kOpenDoor(door=door),
+        [
+            RobotAccess(robot=robot),
+            StatementGrounding(query_backend=ProbabilisticBackend()),
+        ],
+    )
+
+    assert np.isclose(door.movable_joint.position, np.pi / 2, atol=2e-2)

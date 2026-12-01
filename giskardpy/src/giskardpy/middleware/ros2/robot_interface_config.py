@@ -1,295 +1,386 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Optional, List, Dict, Union
+from dataclasses import dataclass, field
+from typing_extensions import TYPE_CHECKING
 
-from geometry_msgs.msg import Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
 
-from giskardpy.data_types.exceptions import (
-    JointRegistrationRequiresStandaloneModeError,
+from cramph.executor import NoPacing, Pacer, RealTimePacer
+from semantic_digital_twin.adapters.ros import background_node
+from giskardpy.middleware.ros2.command_publishing import (
+    DriveVelocityCommandPublisher,
+    Float64MultiArrayFormat,
+    DriveCommandFormat,
+    GroupCommandFormat,
+    TwistFormat,
+    TwistStampedFormat,
+    JointGroupVelocityCommandPublisher,
+    JointMinimumVelocities,
+    MinimumVelocity,
 )
-from giskardpy.middleware.ros2 import rospy
-from giskardpy.middleware.ros2.exceptions import (
-    FollowJointTrajectoryServerRequiresPlanningModeError,
+from giskardpy.middleware.ros2.control_loop import ControlLoop
+from giskardpy.middleware.ros2.controller_manager import (
+    ControllerManager,
+    ControllerType,
 )
-from giskardpy.middleware.ros2.ros2_interface import (
-    search_for_subscriber_of_node_with_type,
-    get_parameters,
-    search_for_publisher_of_node_with_type,
-    search_for_unique_publisher_of_type,
-    search_for_unique_subscriber_of_type,
+from giskardpy.middleware.ros2.exceptions import NoUniqueDriveError
+from semantic_digital_twin.adapters.ros.input_synchronization import (
+    PendingJointStateSynchronizer,
+    OdometrySynchronizer,
+    TfFrameSynchronizer,
 )
-from giskardpy.tree.blackboard_utils import GiskardBlackboard
-from giskardpy.tree.branches.giskard_bt import GiskardBT
-from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from giskardpy.middleware.ros2.motion_server import MotionServer
+from semantic_digital_twin.adapters.ros.ros_graph import RosGraph
+from giskardpy.middleware.ros2.server_config import GiskardServerConfig
+from semantic_digital_twin.robots.robot_part_mixins import HasInputSource
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
-from semantic_digital_twin.spatial_types.derivatives import Derivatives
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
-    OmniDrive,
-    ActiveConnection,
+    ActiveConnection1DOF,
     Connection6DoF,
     DifferentialDrive,
+    OmniDrive,
+    WheeledDrive,
 )
-from semantic_digital_twin.world_description.world_entity import Connection
+
+if TYPE_CHECKING:
+    from giskardpy.middleware.ros2.giskard import Giskard
 
 
+@dataclass(kw_only=True)
 class RobotInterfaceConfig(ABC):
-    @abstractmethod
-    def setup(self):
-        """
-        Implement this method to configure how Giskard can talk to the robot using it's
-        self.
+    """
+    Describes how Giskard reads the state of a robot and how it commands it.
 
-        methods.
+    The kind of interface decides whether the motion is simulated or executed on the
+    robot.
+    """
+
+    giskard: Giskard = field(init=False, repr=False, compare=False)
+    """
+    The Giskard instance this interface belongs to, set by :meth:`attach`.
+
+    ..note:: Kept out of ``__repr__`` and ``__eq__`` because Giskard refers back to this
+        interface.
+    """
+
+    def attach(self, *, giskard: Giskard) -> None:
+        """
+        Bind this interface to the Giskard instance it configures.
+        """
+        self.giskard = giskard
+
+    @abstractmethod
+    def create_pacer(self) -> Pacer:
+        """
+        Build the pacer of the control loop.
+        """
+
+    @abstractmethod
+    def connect(self) -> None:
+        """
+        Decide which joints Giskard controls and how it reaches them.
         """
 
     @property
     def world(self) -> World:
-        return GiskardBlackboard().executor.context.world
+        return self.giskard.executor.context.world
 
     @property
     def robot(self) -> AbstractRobot:
-        return GiskardBlackboard().giskard.robot
+        return self.giskard.robot
 
     @property
-    def tree(self) -> GiskardBT:
-        return GiskardBlackboard().tree
+    def server_config(self) -> GiskardServerConfig:
+        return self.giskard.server_config
+
+    @property
+    def motion_server(self) -> MotionServer:
+        return self.giskard.motion_server
+
+    @property
+    def control_loop(self) -> ControlLoop:
+        return self.giskard.motion_server.control_loop
+
+
+@dataclass(kw_only=True)
+class StandAloneRobotInterfaceConfig(RobotInterfaceConfig):
+    """
+    Simulates the motion in place, without talking to any hardware.
+
+    Giskard controls the joints the robot class declares and the base drive of the world
+    config.
+    """
+
+    def create_pacer(self) -> Pacer:
+        """
+        A simulated motion runs as fast as the computer allows.
+        """
+        return NoPacing()
+
+    def connect(self) -> None:
+        pass
+
+
+@dataclass(kw_only=True)
+class ClosedLoopRobotInterfaceConfig(RobotInterfaceConfig, ABC):
+    """
+    Reads the state of a real robot and sends it the commands of the controller.
+
+    Giskard controls exactly the joints that :meth:`setup` adds a command publisher for.
+    """
+
+    tf_frame_synchronizer: TfFrameSynchronizer | None = field(
+        init=False, default=None, repr=False, compare=False
+    )
+    """
+    Created on demand, tracks all 6 degree of freedom connections that follow tf.
+    """
+
+    def create_pacer(self) -> Pacer:
+        """
+        A real robot has to be commanded in real time.
+        """
+        return RealTimePacer()
+
+    def connect(self) -> None:
+        """
+        Release every joint the robot class declared as controlled, then let
+        :meth:`setup` declare the ones that are commanded.
+        """
+        with self.world.modify_world():
+            self.world.set_dofs_has_hardware_interface(
+                self.world.degrees_of_freedom, False
+            )
+        self.setup()
+
+    @abstractmethod
+    def setup(self) -> None:
+        """
+        Implement this method to configure how Giskard reads the state of the robot and
+        how it sends commands, using the ``sync_*`` and ``add_*`` methods.
+        """
+
+    # %% reading the state of the robot
 
     def sync_odometry_topic(
         self,
-        odometry_topic: Optional[str] = None,
-        joint: Union[OmniDrive, DifferentialDrive] = None,
+        *,
+        odometry_topic: str | None = None,
+        joint: OmniDrive | DifferentialDrive = None,
         sync_in_control_loop: bool = True,
     ):
         """
         Tell Giskard to sync an odometry joint added during by the world config.
         """
         if odometry_topic is None:
-            odometry_topic = search_for_unique_publisher_of_type(Odometry)
+            odometry_topic = RosGraph(
+                background_node.get_node()
+            ).unique_publisher_of_type(Odometry)
         assert isinstance(joint, (OmniDrive, DifferentialDrive))
-        self.tree.wait_for_goal.synchronization.sync_odometry_topic(
-            odometry_topic, joint
+        synchronizer = OdometrySynchronizer(
+            world=self.world,
+            node=background_node.get_node(),
+            topic_name=odometry_topic,
+            connection=joint,
         )
-        if sync_in_control_loop and GiskardBlackboard().tree_config.is_closed_loop():
-            self.tree.control_loop_branch.closed_loop_synchronization.sync_odometry_topic(
-                odometry_topic, joint
-            )
+        self.motion_server.inputs.synchronizers.append(synchronizer)
+        if sync_in_control_loop:
+            self.control_loop.inputs.synchronizers.append(synchronizer)
 
     def sync_6dof_joint_with_tf_frame(
-        self, joint: Connection6DoF, tf_parent_frame: str, tf_child_frame: str
+        self, *, joint: Connection6DoF, tf_parent_frame: str, tf_child_frame: str
     ):
         """
         Tell Giskard to sync a 6dof joint with a tf frame.
         """
-        self.tree.wait_for_goal.synchronization.sync_6dof_joint_with_tf_frame(
-            joint, tf_parent_frame, tf_child_frame
-        )
-        if GiskardBlackboard().tree_config.is_closed_loop():
-            self.tree.control_loop_branch.closed_loop_synchronization.sync_6dof_joint_with_tf_frame(
-                joint, tf_parent_frame, tf_child_frame
+        if self.tf_frame_synchronizer is None:
+            self.tf_frame_synchronizer = TfFrameSynchronizer(
+                world=self.world, node=background_node.get_node()
             )
+            self.motion_server.inputs.synchronizers.insert(
+                0, self.tf_frame_synchronizer
+            )
+            self.control_loop.inputs.synchronizers.insert(0, self.tf_frame_synchronizer)
+        self.tf_frame_synchronizer.track(joint, tf_parent_frame, tf_child_frame)
 
-    def sync_joint_state_topic(self, topic_name: str, group_name: Optional[str] = None):
+    def sync_robot_parts(self):
+        """
+        Tell Giskard to read every part of the robot that declares a topic from the
+        robot itself, instead of from the world it stands in.
+
+        The topics come from the parts, so a part mounted on a different robot is read
+        wherever that robot publishes it.
+        """
+        self.robot.use_real_sources(background_node.get_node())
+        self.motion_server.inputs.add_robot_inputs(self.robot)
+        self.control_loop.inputs.add_robot_inputs(self.robot)
+
+    def sync_robot_part(self, *, robot_part: HasInputSource):
+        """
+        Tell Giskard to read one part of the robot from the robot itself, on the topic
+        that part declares.
+        """
+        robot_part.use_real_source(background_node.get_node())
+        self.motion_server.inputs.add_robot_part_input(robot_part)
+        self.control_loop.inputs.add_robot_part_input(robot_part)
+
+    def sync_joint_state_topic(self, *, topic_name: str, group_name: str | None = None):
         """
         Tell Giskard to sync the world state with a joint state topic.
         """
         if group_name is None:
             group_name = self.robot.name
-        self.tree.wait_for_goal.synchronization.sync_joint_state_topic(
-            group_name=group_name, topic_name=topic_name
+        self.motion_server.inputs.synchronizers.append(
+            PendingJointStateSynchronizer(
+                world=self.world, node=background_node.get_node(), topic_name=topic_name
+            )
         )
-        if (
-            GiskardBlackboard().tree_config.is_closed_loop()
-            and group_name == self.robot.name
-        ):
-            self.tree.control_loop_branch.closed_loop_synchronization.sync_joint_state2_topic(
-                group_name=group_name, topic_name=topic_name
+        if group_name != self.robot.name:
+            return
+        self.control_loop.inputs.synchronizers.append(
+            PendingJointStateSynchronizer(
+                world=self.world, node=background_node.get_node(), topic_name=topic_name
             )
+        )
 
-    def add_base_cmd_velocity(
+    # %% commanding the robot
+
+    def add_drive_velocity_command_topic(
         self,
-        cmd_vel_topic: Optional[str] = None,
-        joint: OmniDrive = None,
-        track_only_velocity: bool = False,
-    ):
-        """
-        Tell Giskard how it can control an odom joint of the robot.
-
-        :param cmd_vel_topic: a Twist topic
-        :param track_only_velocity: The tracking mode. If true, any position error is
-            not considered which makes the tracking smoother but less accurate.
-        :param joint: omni or diff drive joint. Doesn't need to be specified if there is
-            only one.
-        """
-        if cmd_vel_topic is None:
-            cmd_vel_topic = search_for_unique_subscriber_of_type(Twist)
-        if GiskardBlackboard().tree_config.is_closed_loop():
-            self.tree.control_loop_branch.send_controls.add_send_cmd_velocity(
-                topic_name=cmd_vel_topic, joint=joint
-            )
-        elif GiskardBlackboard().tree_config.is_open_loop():
-            self.tree.execute_traj.add_base_traj_action_server(
-                cmd_vel_topic=cmd_vel_topic, track_only_velocity=track_only_velocity
-            )
-
-    def register_controlled_joints(
-        self, joint_names: List[Union[str, PrefixedName]]
+        *,
+        command_topic: str | None = None,
+        drive: WheeledDrive | None = None,
+        minimum_linear_velocity: float = 0.0,
+        minimum_angular_velocity: float = 0.0,
+        command_format: DriveCommandFormat | None = None,
     ) -> None:
-        if not GiskardBlackboard().tree_config.is_standalone():
-            raise JointRegistrationRequiresStandaloneModeError()
-        for joint_name in joint_names:
-            connection: ActiveConnection = self.world.get_connection_by_name(joint_name)
-            if not isinstance(connection, ActiveConnection):
-                raise Exception(
-                    f"{joint_name} is not an active connection and cannot be controlled."
-                )
-            connection.has_hardware_interface = True
-
-    def add_follow_joint_trajectory_server(
-        self,
-        namespace: str,
-        group_name: Optional[str] = None,
-        fill_velocity_values: bool = False,
-        path_tolerance: Dict[Derivatives, float] = None,
-    ):
         """
-        Connect Giskard to a follow joint trajectory server.
+        Tell Giskard to send the velocity of a drive to a topic.
 
-        It will automatically figure out which joints are offered and can be controlled.
-        :param namespace: namespace of the action server
-        :param group_name: set if there are multiple robots
-        :param fill_velocity_values: whether to fill the velocity entries in the message
-            send to the robot
+        :param command_topic: The topic the velocity is sent to, the only topic of the
+            message type of ``command_format`` if ``None``.
+        :param drive: The drive to command, the only drive of the world if ``None``.
+        :param minimum_linear_velocity: magnitude that smaller linear velocities are
+            raised to so the hardware moves, without changing the driving direction.
+            ``0.0`` disables raising.
+        :param minimum_angular_velocity: magnitude that smaller rotational velocities
+            are raised to. ``0.0`` disables raising.
+        :param command_format: message format the drive controller consumes; defaults to
+            :class:`~giskardpy.middleware.ros2.command_publishing.TwistFormat`.
+        :raises NoUniqueDriveError: If ``drive`` is ``None`` and the world does not hold
+            exactly one drive.
         """
-        if group_name is None:
-            group_name = self.world.robot_name
-        if not GiskardBlackboard().tree_config.is_open_loop():
-            raise FollowJointTrajectoryServerRequiresPlanningModeError()
-        self.tree.execute_traj.add_follow_joint_traj_action_server(
-            namespace=namespace,
-            group_name=group_name,
-            fill_velocity_values=fill_velocity_values,
-            path_tolerance=path_tolerance,
+        if drive is None:
+            drives = self.world.get_connections_by_type(WheeledDrive)
+            if len(drives) != 1:
+                raise NoUniqueDriveError(drives=drives)
+            [drive] = drives
+        command_format = command_format or TwistFormat()
+        if command_topic is None:
+            command_topic = RosGraph(
+                background_node.get_node()
+            ).unique_subscriber_of_type(command_format.message_type())
+        self.control_loop.command_publishers.append(
+            DriveVelocityCommandPublisher(
+                world=self.world,
+                command_topic=command_topic,
+                connection=drive,
+                minimum_linear_velocity=MinimumVelocity(
+                    magnitude=minimum_linear_velocity
+                ),
+                minimum_angular_velocity=MinimumVelocity(
+                    magnitude=minimum_angular_velocity
+                ),
+                command_format=command_format,
+            )
         )
+
+    def add_joint_group_velocity_command_topic(
+        self,
+        *,
+        command_topic: str,
+        connections: list[str],
+        minimum_valid_velocity: float = 0.0,
+        minimum_velocity_overrides: dict[str, float] | None = None,
+        command_format: GroupCommandFormat | None = None,
+    ) -> None:
+        """
+        Tell Giskard to send the velocities of a group of joints, all in one message, to
+        a topic.
+
+        :param command_topic: The topic the velocities are sent to.
+        :param connections: The names of the joints, in the order the message lists their
+            velocities.
+        :param minimum_valid_velocity: magnitude that smaller joint velocities are
+            raised to so the hardware moves. ``0.0`` disables raising.
+        :param minimum_velocity_overrides: minimum magnitude per joint name, overriding
+            ``minimum_valid_velocity``; ``0.0`` exempts a joint.
+        :param command_format: message format the controller consumes; defaults to
+            :class:`~giskardpy.middleware.ros2.command_publishing.Float64MultiArrayFormat`.
+        """
+        controlled_connections: list[ActiveConnection1DOF] = [
+            self.world.get_connection_by_name(connection_name)
+            for connection_name in connections
+        ]
+        self.control_loop.command_publishers.append(
+            JointGroupVelocityCommandPublisher(
+                world=self.world,
+                command_topic=command_topic,
+                connections=controlled_connections,
+                minimum_velocities=JointMinimumVelocities.from_magnitudes(
+                    default=minimum_valid_velocity, overrides=minimum_velocity_overrides
+                ),
+                command_format=command_format or Float64MultiArrayFormat(),
+            )
+        )
+
+    # %% discovery
 
     def discover_interfaces_from_controller_manager(
         self,
+        *,
         controller_manager_name: str = "controller_manager",
-        whitelist: Optional[List[str]] = None,
+        whitelist: list[str] | None = None,
     ) -> None:
         """
-        :param whitelist: list all controllers that should get added, if None, giskard will search automatically
+        Tell Giskard to read and command the robot through the active controllers of a
+        controller manager.
+
+        :param controller_manager_name: The controller manager node, including the
+            namespace it runs in.
+        :param whitelist: The names of the controllers to consider, all if ``None``.
         """
-        import controller_manager as cm
-        from controller_manager_msgs.srv._list_controllers import (
-            ListControllers_Response,
+        controller_manager = ControllerManager(
+            name=controller_manager_name, ros_graph=RosGraph(background_node.get_node())
         )
-
-        controllers: ListControllers_Response = cm.list_controllers(
-            node=rospy.node, controller_manager_name=controller_manager_name
-        )
-
-        controllers_to_add = self.__filter_controllers_with_whitelist(
-            controllers.controller, whitelist
-        )
-
-        for controller in controllers_to_add:
-            if controller.state == "active":
-                if controller.type == "joint_state_broadcaster/JointStateBroadcaster":
-                    topic_name = search_for_publisher_of_node_with_type(
-                        topic_type=JointState, node_name=controller.name
+        for controller in controller_manager.active_controllers(whitelist=whitelist):
+            match controller.type:
+                case ControllerType.JOINT_STATE_BROADCASTER:
+                    self.sync_joint_state_topic(
+                        topic_name=controller_manager.joint_state_topic_of(
+                            controller_name=controller.name
+                        )
                     )
-                    self.sync_joint_state_topic(topic_name)
-                elif (
-                    controller.type
-                    == "velocity_controllers/JointGroupVelocityController"
-                ):
-                    cmt_topic = search_for_subscriber_of_node_with_type(
-                        topic_type=Float64MultiArray, node_name=controller.name
+                case ControllerType.JOINT_GROUP_VELOCITY:
+                    command_format = Float64MultiArrayFormat()
+                    self.add_joint_group_velocity_command_topic(
+                        command_topic=controller_manager.command_topic_of(
+                            controller_name=controller.name,
+                            message_type=command_format.message_type(),
+                        ),
+                        connections=controller_manager.joints_of(
+                            controller_name=controller.name
+                        ),
+                        command_format=command_format,
                     )
-                    joints = (
-                        get_parameters(parameters=["joints"], node_name=controller.name)
-                        .values[0]
-                        .string_array_value
+                case ControllerType.DIFF_DRIVE:
+                    command_format = TwistStampedFormat()
+                    self.add_drive_velocity_command_topic(
+                        command_topic=controller_manager.command_topic_of(
+                            controller_name=controller.name,
+                            message_type=command_format.message_type(),
+                        ),
+                        command_format=command_format,
                     )
-                    self.add_joint_velocity_group_controller(
-                        cmd_topic=cmt_topic, joints=joints
-                    )
-                elif controller.type == "diff_drive_controller/DiffDriveController":
-                    self.add_base_cmd_velocity(controller.name)
-
-    def __filter_controllers_with_whitelist(
-        self, controllers: list, whitelist: Optional[List[str]]
-    ) -> list:
-        from controller_manager_msgs.msg import ControllerState
-
-        controllers_to_add: List[ControllerState]
-        if whitelist is None:
-            return controllers
-        else:
-            available_controllers = {controller.name for controller in controllers}
-            missing_controllers = [
-                controller
-                for controller in whitelist
-                if controller not in available_controllers
-            ]
-            if missing_controllers:
-                raise ValueError(
-                    f"The following controllers from the whitelist are not available: {missing_controllers}"
-                )
-            return [
-                controller for controller in controllers if controller.name in whitelist
-            ]
-
-    def add_joint_velocity_controller(self, namespaces: List[str]):
-        """
-        For closed loop mode.
-
-        Tell Giskard how it can send velocities to joints.
-        :param namespaces: A list of namespaces where Giskard can find the topics and
-            rosparams.
-        """
-        self.tree.control_loop_branch.send_controls.add_joint_velocity_controllers(
-            namespaces
-        )
-
-    def add_joint_velocity_group_controller(
-        self,
-        cmd_topic: str,
-        connections: List[str],
-        minimum_valid_velocity: float = 0.0,
-    ):
-        """
-        For closed loop mode.
-
-        Tell Giskard how it can send velocities for a group of connections.
-        :param minimum_valid_velocity: minimum magnitude that small non-prismatic, non-
-            finger joint velocities are raised to so the hardware moves. ``0.0``
-            disables clamping.
-        """
-        controlled_connections: List[Connection] = []
-        for i in range(len(connections)):
-            controlled_connections.append(
-                GiskardBlackboard().executor.context.world.get_connection_by_name(
-                    connections[i]
-                )
-            )
-        self.tree.control_loop_branch.send_controls.add_joint_velocity_group_controllers(
-            cmd_topic=cmd_topic,
-            connections=controlled_connections,
-            minimum_valid_velocity=minimum_valid_velocity,
-        )
-
-
-class StandAloneRobotInterfaceConfig(RobotInterfaceConfig):
-    joint_names: List[str]
-
-    def __init__(self, joint_names: List[str]):
-        self.joint_names = joint_names
-
-    def setup(self):
-        self.register_controlled_joints(self.joint_names)

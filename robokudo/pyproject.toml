@@ -13,14 +13,35 @@ authors = [
 ]
 description = "Cognitive robot perception framework"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 license = "LGPL-3.0-only"
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
 keywords=["robotics", "perception"]
-dynamic = ["version", "dependencies"]
+dynamic = ["version"]
+dependencies = [
+    "open3d>=0.20.0",
+    "numpy>=1.22.3",
+    "pydot>=1.4.2",
+    "scipy>=1.8.0",
+    "pymongo",
+    "numba>=0.61.2",
+    "pyyaml",
+    "transforms3d",
+    "opencv-python>=4.11.0.86",
+    "matplotlib>=3.0",
+    "setuptools",
+    "krrood-core>=26.11.0",
+    "krrood-serialization>=26.11.0",
+    "semantic_digital_twin>=26.11.0",
+    "krrood_spatial_math[casadi]>=26.11.0",
+    "transformers",
+    "faiss-cpu",
+    "ultralytics",
+    "trimesh"
+]
 
 [project.urls]
 "Source" = "https://github.com/cram2/cognitive_robot_abstract_machine"
@@ -32,9 +53,17 @@ include = ["robokudo*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "robokudo._version.__version__"}
-dependencies = {file = "requirements.txt"}
+
+[dependency-groups]
+workspace = [
+    "krrood",
+    "krrood_spatial_math",
+    "semantic_digital_twin",
+]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0,<8.0.0",
+    "torch",
+    "ultralytics",
 ]

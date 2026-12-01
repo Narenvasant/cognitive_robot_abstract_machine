@@ -1,27 +1,30 @@
+"""
+Actions the Sage10k demonstrations need on top of those coraplex provides.
+"""
+
+from __future__ import annotations
+
+from cramph.composites import StatementNode
 from dataclasses import dataclass
+
 
 import rustworkx
 
 from krrood.entity_query_language.factories import a, an, variable
-from coraplex.datastructures.enums import Arms, ApproachDirection, VerticalAlignment
-from coraplex.datastructures.grasp import GraspDescription
-from coraplex.plans.factories import sequential
-from coraplex.plans.plan_node import PlanNode
-from coraplex.robot_plans.actions.base import ActionDescription
+from coraplex.robot_plans.actions.base import SequentialAction
+from cramph.node import StatechartNode
 from coraplex.robot_plans.actions.core.container import OpenAction
 from coraplex.robot_plans.actions.core.misc import MoveToReach
-from semantic_digital_twin.robots.robot_parts import EndEffector
+from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Door
-from semantic_digital_twin.spatial_types import Pose2D, Pose
-from semantic_digital_twin.world_description.graph_of_convex_sets import (
-    navigation_map_at_target,
-    translate_free_space_to_where_condition,
+from krrood_spatial_math.spatial_types import Point2, Pose2D, Pose
+from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import (
+    PlanarGraphOfBoundingBoxes,
 )
-from semantic_digital_twin.exceptions import PointOccupiedError
 
 
-@dataclass
-class Sage10kOpenDoor(ActionDescription):
+@dataclass(eq=False, repr=False, kw_only=True)
+class Sage10kOpenDoor(SequentialAction):
     """
     Open a door.
 
@@ -32,17 +35,18 @@ class Sage10kOpenDoor(ActionDescription):
 
     door: Door
 
-    @property
-    def _action_plan(self) -> PlanNode:
+    def create_steps(self) -> list[StatechartNode]:
         """
-        Build the plan for reaching the handle and opening the door.
+        Build the steps for reaching the handle and opening the door.
 
         A navigation map is created around the door handle and used to constrain an
         underspecified reach action, which is sequenced with an opening action.
         """
-        gcs = navigation_map_at_target(target=self.door.handle.root)
+        gcs = PlanarGraphOfBoundingBoxes.navigation_map_at_target(
+            target=self.door.handle.root
+        )
 
-        arm = Arms.LEFT
+        arm = self.robot.all_arms[0]
 
         min_p = self.door.handle.root.collision.min_point
         max_p = self.door.handle.root.collision.max_point
@@ -55,12 +59,9 @@ class Sage10kOpenDoor(ActionDescription):
             x=x, y=y, z=z, reference_frame=self.door.handle.root
         )
 
-        # Find a node in free space that is near the pre-grasp pose.
-        target_node = gcs.node_of_point(pre_grasp_pose.position)
-        if target_node is None:
-            raise PointOccupiedError(
-                self.world.transform(pre_grasp_pose, self.world.root).position
-            )
+        # Find a node in free space that is near the pre-grasp pose. gcs is planar, so
+        # the query point is its floor-plane projection, not the full 3D position.
+        target_node = gcs.node_of_point(Point2.from_pose(pre_grasp_pose))
 
         gcs = gcs.create_subgraph(
             list(
@@ -72,27 +73,27 @@ class Sage10kOpenDoor(ActionDescription):
 
         reach_query = a(MoveToReach)(
             target_pose_offset_robot=a(Pose2D)(
-                x=..., y=..., yaw=..., reference_frame=None
+                position=a(Point2)(x=..., y=..., reference_frame=None),
+                yaw=...,
+                reference_frame=None,
             ),
             hip_rotation=0.0,
-            target_pose_end_effector=pre_grasp_pose,
-            grasp_description=a(GraspDescription)(
-                approach_direction=ApproachDirection.FRONT,
-                vertical_alignment=VerticalAlignment.NoAlignment,
-                end_effector=variable(EndEffector, self.world.semantic_annotations),
-                rotate_gripper=False,
-            ),
+            reference_T_grasp=pre_grasp_pose,
+            arm=variable(Arm, self.world.semantic_annotations),
         )
 
-        where_condition = translate_free_space_to_where_condition(
-            gcs.free_space_event,
-            reach_query.expression,
-            x_variable_name="MoveToReach.target_pose_offset_robot.x",
-            y_variable_name="MoveToReach.target_pose_offset_robot.y",
+        # constrain_to_free_space attaches the condition to the underlying Entity,
+        # which is all a query evaluation needs. reach_query (the Match) tracks its
+        # where conditions separately, for the parametrization that resolves this
+        # plan's underspecified fields, so it also needs to know about the condition
+        # -- appended directly rather than via Match.where(), since that would re-add
+        # it to the Entity a second time.
+        free_space_condition = gcs.constrain_to_free_space(
+            reach_query.target_pose_offset_robot.position
         )
+        reach_query._where_conditions_.append(free_space_condition)
+        reach_action = StatementNode(statement=reach_query)
 
-        reach_action = reach_query.where(where_condition)
+        open_action = OpenAction.from_handle(handle=self.door.handle, arm=arm)
 
-        open_action = OpenAction(object_designator=self.door.handle.root, arm=arm)
-
-        return sequential([reach_action, open_action])
+        return [reach_action, open_action]

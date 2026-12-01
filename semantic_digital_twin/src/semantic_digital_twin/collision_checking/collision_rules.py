@@ -1,3 +1,8 @@
+"""
+The rules that decide which pairs of bodies collision checking avoids or allows to
+collide.
+"""
+
 from __future__ import annotations
 
 from abc import ABC
@@ -5,17 +10,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
 from itertools import product
-from typing import Dict, Any
+from typing_extensions import TYPE_CHECKING, Self, Callable, ClassVar, Any
 
 import numpy as np
 from lxml import etree
-from typing_extensions import (
-    List,
-    TYPE_CHECKING,
-    Self,
-    Callable,
-    ClassVar,
-)
 
 from krrood.adapters.json_serializer import SubclassJSONSerializer, to_json, from_json
 from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
@@ -32,8 +30,15 @@ from semantic_digital_twin.collision_checking.collision_matrix import (
 
 if TYPE_CHECKING:
     from semantic_digital_twin.world import World
-    from semantic_digital_twin.robots.robot_parts import AbstractRobot
-    from semantic_digital_twin.world_description.world_entity import Body
+    from semantic_digital_twin.robots.robot_parts import (
+        AbstractRobot,
+        EndEffector,
+        RobotKinematicChain,
+    )
+    from semantic_digital_twin.world_description.world_entity import (
+        Body,
+        KinematicStructureEntity,
+    )
 
 
 @dataclass
@@ -54,7 +59,12 @@ class AvoidCollisionRule(CollisionRule, ABC):
     a severe collision risk requiring immediate attention.
     """
 
-    added_collision_checks: set[CollisionCheck] = field(default_factory=set, init=False)
+    added_collision_checks: set[CollisionCheck] = field(
+        default_factory=set, init=False, compare=False
+    )
+    """
+    Collision checks computed by the last update of the rule.
+    """
 
     def applies_to(self, body_a: Body, body_b: Body) -> bool:
         """
@@ -88,12 +98,14 @@ class AllowCollisionRule(CollisionRule, ABC):
     """
 
     allowed_collision_pairs: set[CollisionCheck] = field(
-        default_factory=set, init=False
+        default_factory=set, init=False, compare=False
     )
     """
     Set of collision checks that are allowed to occur.
     """
-    allowed_collision_bodies: set[Body] = field(default_factory=set, init=False)
+    allowed_collision_bodies: set[Body] = field(
+        default_factory=set, init=False, compare=False
+    )
     """
     Set of bodies that are allowed to collide.
     """
@@ -120,11 +132,11 @@ class AvoidCollisionBetweenGroups(AvoidCollisionRule):
     Adds collision checks between all pairs of bodies in the given groups to the collision matrix.
     """
 
-    body_group_a: List[Body] = field(default_factory=list)
+    body_group_a: list[Body] = field(default_factory=list)
     """
     List of bodies that should not collide with bodies in `body_group_b`.
     """
-    body_group_b: List[Body] = field(default_factory=list)
+    body_group_b: list[Body] = field(default_factory=list)
     """
     List of bodies that should not collide with bodies in `body_group_a`.
     """
@@ -150,17 +162,17 @@ class AvoidAllCollisions(AvoidCollisionRule):
     def _update(self, world: World):
         self.added_collision_checks = set()
         for body_a, body_b in combinations(world.bodies_with_collision, 2):
-            collision_check = CollisionCheck.create_and_validate(
+            collision_check = CollisionCheck.create_for_bodies_with_collision(
                 body_a=body_a, body_b=body_b, distance=self.buffer_zone_distance
             )
             self.added_collision_checks.add(collision_check)
 
 
-@dataclass(eq=False)
+@dataclass
 class AvoidExternalCollisions(AvoidCollisionRule, SubclassJSONSerializer):
     """
-    Adds collision checks between all bodies managed by the rule and all bodies that do not belong to the robot.
-    that are not managed by the rule.
+    Adds collision checks between the bodies managed by the rule and all bodies that do
+    not belong to the robot.
     """
 
     robot: AbstractRobot = field(kw_only=True)
@@ -172,47 +184,64 @@ class AvoidExternalCollisions(AvoidCollisionRule, SubclassJSONSerializer):
     A subset of bodies managed by the rule. 
     All of them must belong to `robot`.
     If None, all robot bodies are used.
+
+    Bodies without collision geometry are dropped, since no distance is ever kept to
+    one.
     """
 
-    def _update(self, world: World):
-        self.added_collision_checks = set()
+    def __post_init__(self):
         if self.body_subset is None:
-            body_subset = set(self.robot.bodies_with_collision)
-        else:
-            body_subset = self.body_subset
-        external_bodies = set(world.bodies_with_collision) - set(body_subset)
-        for body_a, body_b in product(body_subset, external_bodies):
-            collision_check = CollisionCheck.create_and_validate(
+            return
+        self.body_subset = {body for body in self.body_subset if body.has_collision()}
+
+    def _update(self, world: World):
+        robot_bodies = set(self.robot.bodies_with_collision)
+        external_bodies = set(world.bodies_with_collision) - robot_bodies
+        if self.body_subset is not None:
+            self.added_collision_checks = {
+                CollisionCheck.create_and_validate(
+                    body_a=body_a, body_b=body_b, distance=self.buffer_zone_distance
+                )
+                for body_a, body_b in product(self.body_subset, external_bodies)
+            }
+            return
+        self.added_collision_checks = {
+            CollisionCheck.create_for_bodies_with_collision(
                 body_a=body_a, body_b=body_b, distance=self.buffer_zone_distance
             )
-            self.added_collision_checks.add(collision_check)
+            for body_a, body_b in product(robot_bodies, external_bodies)
+        }
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self, **kwargs) -> dict[str, Any]:
         return {
-            **super().to_json(),
-            "robot": to_json(self.robot.id),
+            **super().to_json(**kwargs),
+            "robot": to_json(self.robot.id, **kwargs),
             "body_subset": to_json(
-                {b.id for b in self.body_subset} if self.body_subset else None
+                (
+                    {body.id for body in self.body_subset}
+                    if self.body_subset is not None
+                    else None
+                ),
+                **kwargs,
             ),
+            "buffer_zone_distance": to_json(self.buffer_zone_distance, **kwargs),
+            "violated_distance": to_json(self.violated_distance, **kwargs),
         }
 
     @classmethod
-    def _from_json(cls, data: Dict[str, Any], **kwargs) -> Self:
-        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(kwargs)
-        robot = tracker.get_world_entity_with_id(id=from_json(data["robot"], **kwargs))
+    def _from_json(cls, *, data: dict[str, Any], **kwargs) -> Self:
+        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(from_json_kwargs=kwargs)
+        robot = tracker.get(key=from_json(data["robot"], **kwargs))
         body_subset_ids = from_json(data["body_subset"], **kwargs)
         body_subset = None
         if body_subset_ids is not None:
-            body_subset = {
-                tracker.get_world_entity_with_id(id=body_id)
-                for body_id in body_subset_ids
-            }
-        return cls(robot=robot, body_subset=body_subset)
-
-    def __eq__(self, other):
-        if not isinstance(other, AvoidExternalCollisions):
-            return False
-        return self.robot == other.robot and self.body_subset == other.body_subset
+            body_subset = {tracker.get(key=body_id) for body_id in body_subset_ids}
+        return cls(
+            robot=robot,
+            body_subset=body_subset,
+            buffer_zone_distance=from_json(data["buffer_zone_distance"], **kwargs),
+            violated_distance=from_json(data["violated_distance"], **kwargs),
+        )
 
 
 @dataclass
@@ -228,7 +257,7 @@ class AvoidSelfCollisions(AvoidCollisionRule):
 
     def _update(self, world: World):
         self.added_collision_checks = set(
-            CollisionCheck.create_and_validate(
+            CollisionCheck.create_for_bodies_with_collision(
                 body_a, body_b, distance=self.buffer_zone_distance
             )
             for body_a, body_b in combinations(self.robot.bodies_with_collision, 2)
@@ -265,11 +294,11 @@ class AllowCollisionBetweenGroups(AllowCollisionRule):
     Allows collision checks between two groups of bodies.
     """
 
-    body_group_a: List[Body] = field(default_factory=list)
+    body_group_a: list[Body] = field(default_factory=list)
     """
     The first group of bodies.
     """
-    body_group_b: List[Body] = field(default_factory=list)
+    body_group_b: list[Body] = field(default_factory=list)
     """
     The second group of bodies.
     """
@@ -284,6 +313,51 @@ class AllowCollisionBetweenGroups(AllowCollisionRule):
                     body_a=body_a, body_b=body_b
                 )
                 self.allowed_collision_pairs.add(collision_check)
+
+
+@dataclass
+class AllowCollisionForEndEffector(AllowCollisionRule):
+    """
+    Removes all collision checks that include the given end effector, or anything it
+    holds, from the collision matrix.
+
+    The bodies are read from the end effector every time the world model changes, so a
+    body grasped after this rule was created is freed together with the fingers holding
+    it.
+    """
+
+    end_effector: EndEffector = field(kw_only=True)
+    """
+    The end effector that may touch anything.
+    """
+
+    def _update(self, world: World):
+        self.allowed_collision_bodies = set(self.end_effector.bodies_with_collision)
+
+
+@dataclass
+class AllowCollisionBetweenEndEffectorsAndHeldBodies(AllowCollisionRule):
+    """
+    Allows collisions between every body an end effector holds and the bodies of that
+    end effector, since holding a body means touching it.
+
+    The held bodies are read every time the world model changes, so a body grasped
+    after this rule was created is covered. A held body stays checked against the rest
+    of the robot.
+    """
+
+    def _update(self, world: World):
+        # robot_parts imports the world, which imports the collision rules
+        from semantic_digital_twin.robots.robot_parts import AbstractRobot
+
+        self.allowed_collision_pairs = {
+            CollisionCheck.create_for_bodies_with_collision(held_body, body)
+            for robot in world.get_semantic_annotations_by_type(AbstractRobot)
+            for end_effector in robot.all_end_effectors
+            for held_body in end_effector.held_bodies
+            for body in end_effector.bodies_with_collision
+            if body != held_body
+        }
 
 
 @dataclass
@@ -306,7 +380,9 @@ class AllowNonRobotCollisions(AllowCollisionRule):
         # Disable every unordered pair (including self-collisions) exactly once
         for a, b in combinations(non_robot_bodies, 2):
             self.allowed_collision_pairs.add(
-                CollisionCheck.create_and_validate(body_a=a, body_b=b, distance=0)
+                CollisionCheck.create_for_bodies_with_collision(
+                    body_a=a, body_b=b, distance=0
+                )
             )
 
 
@@ -323,7 +399,7 @@ class AllowSelfCollisions(AllowCollisionRule):
 
     def _update(self, world: World):
         self.allowed_collision_pairs = set(
-            CollisionCheck.create_and_validate(body_a, body_b)
+            CollisionCheck.create_for_bodies_with_collision(body_a, body_b)
             for body_a, body_b in combinations(self.robot.bodies_with_collision, 2)
         )
 
@@ -578,6 +654,46 @@ class AllowNeverInCollision(AllowCollisionRule):
 
 
 @dataclass
+class AllowCollisionBetweenFingers(AllowCollisionRule):
+    """
+    Allows collisions between the fingers of every gripper of a robot, which touch each
+    other whenever the gripper closes on nothing.
+
+    Sampling configurations cannot find these pairs: the fingers touch only near the
+    closed state, so they are neither always, never, nor by default in collision.
+    """
+
+    robot: AbstractRobot = field(kw_only=True)
+    """
+    The robot whose grippers' fingers may touch.
+    """
+
+    def _update(self, world: World):
+        # robot_part_mixins imports the robot parts, which import the world
+        from semantic_digital_twin.robots.robot_part_mixins import HasFingers
+
+        self.allowed_collision_pairs = {
+            CollisionCheck.create_for_bodies_with_collision(body_a, body_b)
+            for end_effector in self.robot.all_end_effectors
+            if isinstance(end_effector, HasFingers)
+            for finger_a, finger_b in combinations(end_effector.fingers, 2)
+            for body_a in self._finger_bodies(finger=finger_a)
+            for body_b in self._finger_bodies(finger=finger_b)
+        }
+
+    @staticmethod
+    def _finger_bodies(*, finger: RobotKinematicChain) -> list[Body]:
+        """
+        :param finger: A finger of a gripper.
+        :return: Its bodies with collision geometry, without the one it is mounted on,
+            which every finger of the gripper shares.
+        """
+        return [
+            body for body in finger.bodies_with_collision if body is not finger.root
+        ]
+
+
+@dataclass
 class AllowCollisionForAdjacentPairs(AllowCollisionRule):
     """
     Allow collision between body pairs of the whole world model that are connected by a chain that has no controllable connection.
@@ -585,20 +701,41 @@ class AllowCollisionForAdjacentPairs(AllowCollisionRule):
     """
 
     def _update(self, world: World):
-        for body_a, body_b in combinations(world.bodies_with_collision, 2):
-            if self._no_controlled_connection_between_bodies(world, body_a, body_b):
+        bodies_with_collision = world.bodies_with_collision
+        bodies_by_highest_uncontrolled_ancestor = defaultdict(list)
+        for body in bodies_with_collision:
+            bodies_by_highest_uncontrolled_ancestor[
+                self._highest_ancestor_reached_without_controlled_connection(body)
+            ].append(body)
+        for bodies in bodies_by_highest_uncontrolled_ancestor.values():
+            for body_a, body_b in combinations(bodies, 2):
                 self.allowed_collision_pairs.add(
-                    CollisionCheck.create_and_validate(body_a, body_b)
+                    CollisionCheck.create_for_bodies_with_collision(body_a, body_b)
+                )
+        bodies_with_collision = set(bodies_with_collision)
+        for body in bodies_with_collision:
+            parent = body.parent_kinematic_structure_entity
+            if parent in bodies_with_collision:
+                self.allowed_collision_pairs.add(
+                    CollisionCheck.create_for_bodies_with_collision(parent, body)
                 )
 
-    def _no_controlled_connection_between_bodies(
-        self, world: World, body_a: Body, body_b: Body
-    ) -> bool:
-        return (
-            not world.is_controlled_connection_in_chain(body_a, body_b)
-            or body_a == body_b.parent_kinematic_structure_entity
-            or body_b == body_a.parent_kinematic_structure_entity
-        )
+    @staticmethod
+    def _highest_ancestor_reached_without_controlled_connection(
+        body: Body,
+    ) -> KinematicStructureEntity:
+        """
+        :param body: The body to start from.
+        :return: The highest ancestor of `body`, or `body` itself, that no controlled
+            connection separates from `body`. Two bodies are connected by a chain
+            without a controlled connection exactly if they share this ancestor.
+        """
+        ancestor = body
+        parent_connection = ancestor.parent_connection
+        while parent_connection is not None and not parent_connection.is_controlled:
+            ancestor = parent_connection.parent
+            parent_connection = ancestor.parent_connection
+        return ancestor
 
 
 @dataclass
@@ -685,26 +822,24 @@ class SelfCollisionMatrixRule(AllowCollisionRule, SubclassJSONSerializer):
             if body_a == body_b:
                 continue
             self.allowed_collision_pairs.add(
-                CollisionCheck.create_and_validate(body_a, body_b)
+                CollisionCheck.create_for_bodies_with_collision(body_a, body_b)
             )
         return self
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self, **kwargs) -> dict[str, Any]:
         return {
-            **super().to_json(),
+            **super().to_json(**kwargs),
             "allowed_body_ids": to_json(
-                {body.id for body in self.allowed_collision_bodies}
+                {body.id for body in self.allowed_collision_bodies}, **kwargs
             ),
-            "allowed_collision_pairs": to_json(self.allowed_collision_pairs),
+            "allowed_collision_pairs": to_json(self.allowed_collision_pairs, **kwargs),
         }
 
     @classmethod
-    def _from_json(cls, data: Dict[str, Any], **kwargs) -> Self:
-        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(kwargs)
+    def _from_json(cls, *, data: dict[str, Any], **kwargs) -> Self:
+        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(from_json_kwargs=kwargs)
         allowed_body_ids = from_json(data["allowed_body_ids"], **kwargs)
-        allowed_bodies = {
-            tracker.get_world_entity_with_id(id=_id) for _id in allowed_body_ids
-        }
+        allowed_bodies = {tracker.get(key=_id) for _id in allowed_body_ids}
         self = cls()
         self.allowed_collision_bodies = allowed_bodies
         self.allowed_collision_pairs = set(
@@ -731,8 +866,8 @@ class SelfCollisionMatrixRule(AllowCollisionRule, SubclassJSONSerializer):
         Computes a self-collision matrix for the given robot by applying various rules.
 
         This method systematically identifies body pairs that should be allowed to collide by
-        checking for adjacent links, default collisions, always-in-collision pairs, and
-        never-in-collision pairs.
+        checking for adjacent links, the fingers of a gripper, default collisions,
+        always-in-collision pairs, and never-in-collision pairs.
 
         :param robot: The robot for which to compute the matrix.
         :param distance_threshold_zero: Threshold for default collision check.
@@ -761,6 +896,12 @@ class SelfCollisionMatrixRule(AllowCollisionRule, SubclassJSONSerializer):
 
         # %%
         rule = AllowCollisionForAdjacentPairs()
+        rule.update(robot._world)
+        rule.apply_to_collision_matrix(collision_matrix)
+        self.allowed_collision_pairs.update(rule.allowed_collision_pairs)
+
+        # %%
+        rule = AllowCollisionBetweenFingers(robot=robot)
         rule.update(robot._world)
         rule.apply_to_collision_matrix(collision_matrix)
         self.allowed_collision_pairs.update(rule.allowed_collision_pairs)

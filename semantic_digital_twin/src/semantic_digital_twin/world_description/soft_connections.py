@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Self
+from typing_extensions import Any, Self
 from uuid import UUID
 
 import krrood.symbolic_math.symbolic_math as sm
+from krrood.adapters.json_serializer import from_json, to_json
+from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
+    WorldEntityWithIDKwargsTracker,
+)
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.world_description.world_entity import (
     Connection,
     KinematicStructureEntity,
 )
-from semantic_digital_twin.spatial_types.spatial_types import (
-    HomogeneousTransformationMatrix,
-)
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
 
 
@@ -39,18 +41,41 @@ class PiecewiseConstantCurvatureConnection(Connection):
     The physical arc length of this specific segment.
     """
 
+    def to_json(self, **kwargs) -> dict[str, Any]:
+        result = super().to_json(**kwargs)
+        result["kappa_dof_id"] = to_json(self.kappa_dof_id, **kwargs)
+        result["phi_dof_id"] = to_json(self.phi_dof_id, **kwargs)
+        result["segment_length"] = self.segment_length
+        return result
+
+    @classmethod
+    def _from_json(cls, data: dict[str, Any], **kwargs) -> Self:
+        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(from_json_kwargs=kwargs)
+        return cls(
+            name=from_json(data["name"]),
+            parent=tracker.get(key=from_json(data["parent_id"])),
+            child=tracker.get(key=from_json(data["child_id"])),
+            parent_T_connection_expression=from_json(
+                data["parent_T_connection_expression"], **kwargs
+            ),
+            connection_T_child_expression=from_json(
+                data["connection_T_child_expression"], **kwargs
+            ),
+            kappa_dof_id=from_json(data["kappa_dof_id"]),
+            phi_dof_id=from_json(data["phi_dof_id"]),
+            segment_length=data["segment_length"],
+        )
+
     @classmethod
     def create_with_dofs(
         cls,
+        *,
         world: World,
         parent: KinematicStructureEntity,
         child: KinematicStructureEntity,
-        *,
-        name: Optional[PrefixedName] = None,
-        parent_T_connection_expression: Optional[
-            HomogeneousTransformationMatrix
-        ] = None,
-        connection_T_child_expression: Optional[HomogeneousTransformationMatrix] = None,
+        name: PrefixedName | None = None,
+        parent_T_connection_expression: HomogeneousTransformationMatrix | None = None,
+        connection_T_child_expression: HomogeneousTransformationMatrix | None = None,
         kappa_dof_id: UUID,
         phi_dof_id: UUID,
         segment_length: float,
@@ -88,11 +113,11 @@ class PiecewiseConstantCurvatureConnection(Connection):
             segment_length=segment_length,
         )
 
-    def add_to_world(self, world: World):
+    def add_to_world(self, *, world: World):
         """
         Defines the symbolic transformation matrix for the PCC segment.
         """
-        super().add_to_world(world)
+        super().add_to_world(world=world)
 
         # Access DOFs through the world using the stored UUIDs
         kappa_dof = world.get_degree_of_freedom_by_id(self.kappa_dof_id)
@@ -186,18 +211,45 @@ class CosseratRodConnection(Connection):
     The intrinsic rest length of the rod segment.
     """
 
+    def to_json(self, **kwargs) -> dict[str, Any]:
+        result = super().to_json(**kwargs)
+        result["bending_x_dof_id"] = to_json(self.bending_x_dof_id, **kwargs)
+        result["bending_y_dof_id"] = to_json(self.bending_y_dof_id, **kwargs)
+        result["torsion_dof_id"] = to_json(self.torsion_dof_id, **kwargs)
+        result["extension_dof_id"] = to_json(self.extension_dof_id, **kwargs)
+        result["segment_length"] = self.segment_length
+        return result
+
+    @classmethod
+    def _from_json(cls, data: dict[str, Any], **kwargs) -> Self:
+        tracker = WorldEntityWithIDKwargsTracker.from_kwargs(from_json_kwargs=kwargs)
+        return cls(
+            name=from_json(data["name"]),
+            parent=tracker.get(key=from_json(data["parent_id"])),
+            child=tracker.get(key=from_json(data["child_id"])),
+            parent_T_connection_expression=from_json(
+                data["parent_T_connection_expression"], **kwargs
+            ),
+            connection_T_child_expression=from_json(
+                data["connection_T_child_expression"], **kwargs
+            ),
+            bending_x_dof_id=from_json(data["bending_x_dof_id"]),
+            bending_y_dof_id=from_json(data["bending_y_dof_id"]),
+            torsion_dof_id=from_json(data["torsion_dof_id"]),
+            extension_dof_id=from_json(data["extension_dof_id"]),
+            segment_length=data["segment_length"],
+        )
+
     @classmethod
     def create_with_dofs(
         cls,
+        *,
         world: World,
         parent: KinematicStructureEntity,
         child: KinematicStructureEntity,
-        *,
-        name: Optional[PrefixedName] = None,
-        parent_T_connection_expression: Optional[
-            HomogeneousTransformationMatrix
-        ] = None,
-        connection_T_child_expression: Optional[HomogeneousTransformationMatrix] = None,
+        name: PrefixedName | None = None,
+        parent_T_connection_expression: HomogeneousTransformationMatrix | None = None,
+        connection_T_child_expression: HomogeneousTransformationMatrix | None = None,
         bending_x_dof_id: UUID,
         bending_y_dof_id: UUID,
         torsion_dof_id: UUID,
@@ -245,12 +297,12 @@ class CosseratRodConnection(Connection):
             segment_length=segment_length,
         )
 
-    def add_to_world(self, world: World):
+    def add_to_world(self, *, world: World):
         """
         Integrates the Cosserat differential equations along the length of the segment
         to compute the child's pose relative to the parent.
         """
-        super().add_to_world(world)
+        super().add_to_world(world=world)
 
         bending_x_dof = world.get_degree_of_freedom_by_id(self.bending_x_dof_id)
         bending_y_dof = world.get_degree_of_freedom_by_id(self.bending_y_dof_id)
@@ -290,7 +342,7 @@ class CosseratRodConnection(Connection):
             )
 
         # RK4 Integration along the length
-        accumulated_transform = sm.Matrix.eye(4)
+        accumulated_transform = sm.Matrix.eye(size=4)
         num_steps = 10
         step_length = self.segment_length / num_steps
 

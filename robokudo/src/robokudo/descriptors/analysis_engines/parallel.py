@@ -22,14 +22,15 @@ from robokudo.analysis_engine import AnalysisEngineInterface
 
 from robokudo.annotators.collection_reader import CollectionReaderAnnotator
 from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
-from robokudo.annotators.outputs import ClearAnnotatorOutputs
 from robokudo.annotators.pipeline_trigger import PipelineTrigger
 from robokudo.annotators.testing import SlowAnnotator
 from robokudo.tree_components.better_parallel import Parallel, ParallelPolicy
+from robokudo.behaviours.clear_annotator_outputs import ClearAnnotatorOutputs
 from robokudo.pipeline import Pipeline
 from robokudo.descriptors.factories.cr_descriptor_factory import (
     CollectionReaderDescriptorFactory,
 )
+from robokudo.annotators.world_updating import WorldUpdatingAnnotator
 
 
 class AnalysisEngine(AnalysisEngineInterface):
@@ -81,11 +82,14 @@ class AnalysisEngine(AnalysisEngineInterface):
 
         :return: The configured pipeline with parallel processing
         """
-        kinect_config = CollectionReaderDescriptorFactory.create_descriptor("kinect")
+        kinect_config = CollectionReaderDescriptorFactory.create_descriptor(
+            camera="kinect"
+        )
 
         seq = Pipeline("RWPipeline")
-        # parallel = py_trees.composites.Parallel()
-        parallel = Parallel(policy=ParallelPolicy.SuccessOnAll(synchronise=True))
+        parallel = Parallel(
+            name="Parallel", policy=ParallelPolicy.SuccessOnAll(synchronise=True)
+        )
         parallel.add_children(
             [
                 # py_trees.behaviours.Count(name="Annotator A", fail_until=-1, running_until=30, success_until=1000),
@@ -103,6 +107,7 @@ class AnalysisEngine(AnalysisEngineInterface):
             SlowAnnotator("FastAnnotator", sleep_in_s=1),
             parallel,
             SlowAnnotator("Slow3Annotator", sleep_in_s=2),
+            WorldUpdatingAnnotator(),
         ]:
             seq.add_child(annotator)
 

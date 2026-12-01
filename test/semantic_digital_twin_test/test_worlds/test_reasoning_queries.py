@@ -1,7 +1,13 @@
+"""
+Tests of the reasoning queries over worlds and of the world reasoner.
+"""
+
+from __future__ import annotations
+
 import os
 
 from semantic_digital_twin.adapters.urdf import URDFParser
-from semantic_digital_twin.predetermined_maps.kitchen_environment import (
+from semantic_digital_twin.predefined_maps.kitchen_environment import (
     KitchenEnvironment,
 )
 from semantic_digital_twin.reasoning.queries import (
@@ -12,6 +18,7 @@ from semantic_digital_twin.reasoning.queries import (
     annotation_class_by_label,
     sort_annotations_by_volume,
 )
+from semantic_digital_twin.reasoning.reasoner import CaseReasoner
 from semantic_digital_twin.reasoning.world_reasoner import WorldReasoner
 from semantic_digital_twin.semantic_annotations.semantic_annotations import *
 from semantic_digital_twin.world import World
@@ -23,7 +30,7 @@ def test_load_environment_returns_world():
     Tests that loading the environment returns a World object with the correct root
     name.
     """
-    world = KitchenEnvironment().get_world()
+    world = KitchenEnvironment().create_world()
     assert isinstance(world, World)
     assert world.root.name == PrefixedName("root")
 
@@ -36,30 +43,34 @@ def test_load_environment_names_are_stringifiable():
     into a :class:`PrefixedName` themselves. Handing them a ``PrefixedName`` nests it
     inside another one, which breaks every consumer that stringifies the name.
     """
-    world = KitchenEnvironment().get_world()
+    world = KitchenEnvironment().create_world()
     for entity in world.kinematic_structure_entities:
         assert isinstance(entity.name.name, str)
         str(entity.name)
 
 
 def test_world_reasoner_reason_returns_dicts():
-    urdf_dir = os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        "..",
-        "..",
-        "..",
-        "semantic_digital_twin",
-        "resources",
-        "urdf",
-    )
+    """
+    Reasoning over the kitchen returns a dictionary.
+    """
     world = URDFParser.from_file(
-        file_path=os.path.join(urdf_dir, "kitchen-small.urdf")
-    ).parse()
+        file_path="package://iai_kitchen/urdf_obj/kitchen-small.urdf"
+    ).create_world()
     reasoner = WorldReasoner(world)
 
     result = reasoner.reason()
 
     assert isinstance(result, dict)
+
+
+def test_each_reasoner_applies_rules_of_its_own():
+    """
+    The rules keep the last case they classified in memory for as long as they are kept,
+    so they belong to the reasoner that applied them rather than to the process.
+    """
+    world = World()
+
+    assert CaseReasoner(world).rdr is not CaseReasoner(world).rdr
 
 
 def test_semantic_annotations_on_surfaces(kitchen_environment_fixture):
@@ -155,7 +166,7 @@ def test_goal_surface_of_object(kitchen_environment_fixture):
     assert goal_surface_of_object(lettuce, [table1, table3]) == table3
     assert goal_surface_of_object(table1, [table1, table2, table3]) == table3
     # trying with a new threshold
-    assert goal_surface_of_object(orange, [table2, table3], 2) == table2
+    assert goal_surface_of_object(orange, [table2, table3], 3) == table2
     # returning None if there is no empty table or no tables
     assert goal_surface_of_object(apple, [table2]) == None
     assert goal_surface_of_object(orange, []) == None
@@ -241,3 +252,29 @@ def test_sort_annotations_by_volume(kitchen_environment_fixture):
     assert sort_annotations_by_volume(
         semantic_annotations_on_surfaces([table2], kitchen_environment_fixture)
     ) == [lettuce, carrot]
+
+
+def test_world_reasoner_leaves_urdf_doors_and_drawers_on_their_own_joints():
+    """
+    Doors and drawers loaded from a URDF hang straight from their cabinet on an active
+    connection, e.g. ``iai_fridge_main`` -> ``iai_fridge_door`` in ``kitchen-small.urdf``.
+    Recognising them must not change the kinematic structure: each one's joint is that
+    connection.
+    """
+    world = URDFParser.from_file(
+        file_path="package://iai_kitchen/urdf_obj/kitchen-small.urdf"
+    ).create_world()
+    connections_before_reasoning = set(world.connections)
+    reasoner = WorldReasoner(world)
+
+    reasoner.infer_semantic_annotations()
+
+    assert set(world.connections) == connections_before_reasoning
+    doors = world.get_semantic_annotations_by_type(Door)
+    assert doors
+    for door in doors:
+        assert door.movable_joint.behaves_like_a_revolute_connection
+    drawers = world.get_semantic_annotations_by_type(Drawer)
+    assert drawers
+    for drawer in drawers:
+        assert drawer.movable_joint.behaves_like_a_prismatic_connection

@@ -37,6 +37,7 @@ from robokudo.tree_components.better_parallel import Parallel, ParallelPolicy
 from robokudo.descriptors.factories.cr_descriptor_factory import (
     CollectionReaderDescriptorFactory,
 )
+from robokudo.annotators.world_updating import WorldUpdatingAnnotator
 
 
 class AnalysisEngine(AnalysisEngineInterface):
@@ -97,9 +98,11 @@ class AnalysisEngine(AnalysisEngineInterface):
 
         :return: The configured pipeline with parallel processing
         """
-        cr_storage_config = CollectionReaderDescriptorFactory.create_descriptor("mongo")
+        cr_storage_config = CollectionReaderDescriptorFactory.create_descriptor(
+            camera="mongo"
+        )
 
-        pre = Sequence("Preprocessing")
+        pre = Sequence("Preprocessing", memory=True)
         pre.add_children(
             [
                 CollectionReaderAnnotator(descriptor=cr_storage_config),
@@ -107,14 +110,16 @@ class AnalysisEngine(AnalysisEngineInterface):
             ]
         )
 
-        parallel = Parallel(policy=ParallelPolicy.SuccessOnAll(synchronise=True))
+        parallel = Parallel(
+            name="Color and Pose", policy=ParallelPolicy.SuccessOnAll(synchronise=True)
+        )
         parallel.add_children(
             [
                 ClusterColorAnnotator(),
                 ClusterPosePCAAnnotator(),
             ]
         )
-        annotators = Sequence("Annotators")
+        annotators = Sequence("Annotators", memory=True)
         annotators.add_children(
             [
                 PointcloudCropAnnotator(),
@@ -131,6 +136,7 @@ class AnalysisEngine(AnalysisEngineInterface):
                 # robokudo.annotators.query.QueryAnnotator(),
                 pre,
                 annotators,
+                WorldUpdatingAnnotator(),
                 # GenerateQueryResult(),
                 # QueryReply(),
             ]

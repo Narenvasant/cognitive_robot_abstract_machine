@@ -1,3 +1,9 @@
+"""
+Tests of synchronizing worlds over ROS topics.
+"""
+
+from __future__ import annotations
+
 import hashlib
 import json
 import os
@@ -9,25 +15,23 @@ import uuid
 from dataclasses import dataclass, field
 from multiprocessing.synchronize import RLock
 from time import sleep
-from typing import Optional, Set, Tuple, List
+from typing_extensions import Dict, Optional, Set, Tuple, List
 from uuid import uuid4
 
 import numpy as np
 import pytest
 import rclpy
-import sqlalchemy
 import std_msgs.msg
 from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from krrood.adapters.json_serializer import JSONAttributeDiff, to_json, from_json
-from krrood.ormatic.utils import drop_database, create_engine
+from krrood_synchronization.messages import MessageOrigin, Sender, StreamPosition
 from semantic_digital_twin.adapters.ros.messages import (
-    MetaData,
     WorldStateUpdate,
     LoadModel,
-    Acknowledgment,
     WorldUpdate,
 )
 from semantic_digital_twin.adapters.ros.world_synchronizer import (
@@ -35,30 +39,45 @@ from semantic_digital_twin.adapters.ros.world_synchronizer import (
     Synchronizer,
     WorldSynchronizer,
 )
+from semantic_digital_twin.adapters.ros.world_fetcher import FetchWorldServer
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.callbacks.callback import StateChangeCallback
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from semantic_digital_twin.adapters.ros.exceptions import (
+    WorldUpdateReferencesUnknownEntityError,
+)
 from semantic_digital_twin.exceptions import (
     MissingWorldModificationContextError,
     MismatchingPublishChangesAttribute,
     ApplyMissedMessagesWhileWorldIsBeingModifiedError,
     StateUpdateContainsUnknownDegreesOfFreedomError,
-    BrokenWorldModificationHistoryError,
+    PartiallyAppliedWorldModificationError,
+    SynchronizerNotConnectedError,
+    WorldHasMultipleSynchronizersError,
+    WorldHasNoSynchronizerError,
 )
-from semantic_digital_twin.orm.ormatic_interface import Base, WorldMappingDAO
 from semantic_digital_twin.robots.pr2 import PR2
+from test.semantic_digital_twin_test.test_part_finding.test_splitting import (
+    BODY_OUTER_RADIUS,
+    annotated_mug,
+    mug,
+    split_handle,
+)
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Handle,
     Door,
     Fridge,
     Drawer,
 )
-from semantic_digital_twin.spatial_types import Vector3
+from krrood_spatial_math.spatial_types import (
+    HomogeneousTransformationMatrix,
+    Vector3,
+)
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
     FixedConnection,
-    PrismaticConnection,
+    ScrewAxisConnection,
 )
 from semantic_digital_twin.world_description.degree_of_freedom import DegreeOfFreedom
 from semantic_digital_twin.world_description.geometry import Scale
@@ -79,17 +98,14 @@ from semantic_digital_twin.adapters.world_entity_kwargs_tracker import (
     WorldEntityWithIDKwargsTracker,
 )
 from semantic_digital_twin.adapters.ros.messages import (
-    MetaData,
     WorldStateUpdate,
     ModificationBlock,
     LoadModel,
-    Acknowledgment,
     WorldUpdate,
 )
-from semantic_digital_twin.orm.ormatic_interface import Base, WorldMappingDAO
 
 
-def create_dummy_world(w: Optional[World] = None) -> World:
+def create_dummy_world(w: World | None = None) -> World:
     def deterministic_uuid(seed: str) -> uuid.UUID:
         h = hashlib.sha1(seed.encode()).hexdigest()[:32]
         return uuid.UUID(h)
@@ -143,7 +159,7 @@ def create_dummy_world(w: Optional[World] = None) -> World:
 
 def wait_for_sync_kse_and_return_ids(
     w1: World, w2: World, timeout: float = 5.0, interval: float = 0.05
-) -> Tuple[Set[uuid.UUID], Set[uuid.UUID]]:
+) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
     """
     Waits until the sets of kinematic structure entity IDs in both worlds are identical,
     or until the timeout is reached.
@@ -212,6 +228,18 @@ def probe_lock_is_free(lock: RLock, timeout: float = 0.3) -> bool:
     return acquired["value"]
 
 
+def unique_topic(name: str) -> str:
+    """
+    A topic that no other test and no other process publishes on.
+
+    Synchronizers of different processes do not filter each other out, so a receiver on
+    a shared topic picks up whatever else runs on the same ros domain.
+
+    :param name: Says which scenario the topic belongs to.
+    """
+    return f"/{name}_{uuid4().hex}"
+
+
 def test_state_synchronization(rclpy_node):
     w1 = create_dummy_world()
     w2 = create_dummy_world()
@@ -266,16 +294,15 @@ def test_state_synchronization_world_model_change_after_init(rclpy_node):
     synchronizer_2.close()
 
 
-def test_model_reload(rclpy_node):
-    engine = create_engine(
-        "sqlite+pysqlite:///file::memory:?cache=shared",
-        connect_args={"check_same_thread": False, "uri": True},
-    )
-    drop_database(engine)
-    Base.metadata.create_all(engine)
-    session_maker = sqlalchemy.orm.sessionmaker(bind=engine)
-    session1 = session_maker()
-    session2 = session_maker()
+def test_model_reload(rclpy_node, in_memory_session_maker):
+    """
+    A world told to reload its model from the database ends up with the model of the
+    world that published the reload.
+    """
+    from semantic_digital_twin.orm.ormatic_interface import WorldMappingDAO
+
+    session1 = in_memory_session_maker()
+    session2 = in_memory_session_maker()
 
     w1 = create_dummy_world()
     w2 = World()
@@ -301,6 +328,197 @@ def test_model_reload(rclpy_node):
 
     synchronizer_1.close()
     synchronizer_2.close()
+
+
+def test_a_reloaded_world_keeps_the_ones_listening_to_it(
+    rclpy_node, in_memory_session_maker
+):
+    """
+    A reload replaces what a world holds, not the world itself, so whoever listened to
+    that world still listens to it afterwards.
+    """
+    topic_name = unique_topic("reload_keeps_listeners")
+    publisher_world = create_dummy_world()
+    receiver_world = create_dummy_world()
+    publisher_synchronizer = ModelReloadSynchronizer(
+        node=rclpy_node,
+        _world=publisher_world,
+        session=in_memory_session_maker(),
+        topic_name=topic_name,
+    )
+    receiver_synchronizer = ModelReloadSynchronizer(
+        node=rclpy_node,
+        _world=receiver_world,
+        session=in_memory_session_maker(),
+        topic_name=topic_name,
+    )
+    listener = WorldSynchronizer(
+        node=rclpy_node,
+        _world=receiver_world,
+        topic_name=unique_topic("reload_keeps_listeners_listener"),
+    )
+
+    try:
+        with publisher_world.modify_world():
+            reloaded_body = Body(name=PrefixedName("reload_keeps_listeners_body"))
+            publisher_world.add_body(reloaded_body)
+            publisher_world.add_connection(
+                FixedConnection(parent=publisher_world.root, child=reloaded_body)
+            )
+        publisher_synchronizer.publish_reload_model()
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the reload never reached the receiver"
+        assert len(receiver_world.kinematic_structure_entities) == 3
+        assert receiver_world.get_kinematic_structure_entity_by_name(
+            "reload_keeps_listeners_body"
+        )
+        assert (
+            listener in receiver_world.get_world_model_manager().model_change_callbacks
+        )
+        assert listener in receiver_world.state.state_change_callbacks
+    finally:
+        listener.close()
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+@dataclass
+class PublisherWithAppearingSubscribers:
+    """
+    Stands in for a publisher whose subscribers turn up one after the other.
+
+    Whether a synchronizer may publish depends on subscribers that ros discovers over
+    time, and a test can only exercise the waiting for them by deciding when they
+    appear.
+    """
+
+    subscriber_counts: list[int]
+    """
+    What each look at the topic reports, the last entry from then on.
+    """
+
+    looks: int = field(default=0, init=False)
+    """
+    How often the subscribers were counted.
+    """
+
+    def get_subscription_count(self) -> int:
+        count = self.subscriber_counts[min(self.looks, len(self.subscriber_counts) - 1)]
+        self.looks += 1
+        return count
+
+
+def connect_with_appearing_subscribers(
+    synchronizer: WorldSynchronizer, subscriber_counts: list[int]
+) -> timedelta:
+    """
+    Let a synchronizer connect against subscribers that appear as given.
+
+    :param synchronizer: The synchronizer whose connecting is exercised.
+    :param subscriber_counts: What each look at the topic reports.
+    :return: The time spent connecting.
+    """
+    ros_publisher = synchronizer.publisher
+    synchronizer.publisher = PublisherWithAppearingSubscribers(
+        subscriber_counts=subscriber_counts
+    )
+    started_at = time.monotonic()
+    try:
+        synchronizer.wait_until_connected()
+        return timedelta(seconds=time.monotonic() - started_at)
+    finally:
+        synchronizer.publisher = ros_publisher
+
+
+def test_a_synchronizer_waits_until_no_further_subscriber_appears(rclpy_node):
+    """
+    Subscribers of a topic are discovered one after the other, so a synchronizer that
+    stopped waiting at the first one would still publish where the others cannot hear
+    it.
+    """
+    world = World(name="waits_for_subscribers")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node,
+        _world=world,
+        topic_name=unique_topic("waits_for_subscribers"),
+        discovery_settle_time=timedelta(seconds=0.3),
+    )
+
+    try:
+        spent_connecting = connect_with_appearing_subscribers(
+            synchronizer, subscriber_counts=[1, 2]
+        )
+
+        assert spent_connecting >= synchronizer.discovery_settle_time, (
+            "the synchronizer stopped waiting while subscribers were still appearing"
+        )
+    finally:
+        synchronizer.close()
+
+
+def test_a_synchronizer_that_reaches_no_subscriber_at_all_says_so(rclpy_node):
+    """
+    A topic that not even the subscriber of this synchronizer reaches carries nothing,
+    and silently publishing into it would hide that.
+    """
+    world = World(name="reaches_no_subscriber")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node,
+        _world=world,
+        topic_name=unique_topic("reaches_no_subscriber"),
+        connection_timeout=timedelta(seconds=0.3),
+    )
+
+    try:
+        with pytest.raises(SynchronizerNotConnectedError) as raised:
+            connect_with_appearing_subscribers(synchronizer, subscriber_counts=[0])
+
+        assert raised.value.topic_name == synchronizer.topic_name
+        assert raised.value.timeout == synchronizer.connection_timeout
+    finally:
+        synchronizer.close()
+
+
+def test_a_world_modified_right_after_its_synchronizer_was_created_is_published(
+    rclpy_node,
+):
+    """
+    The order a process writes: create the synchronizer of a world, then build that
+    world.
+
+    Nothing of it may be lost because the topic was still finding its peers.
+    """
+    topic_name = unique_topic("modified_right_after_creation")
+    receiver_world = World(name="modified_right_after_creation_receiver")
+    publisher_world = World(name="modified_right_after_creation_publisher")
+    receiver_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=receiver_world, topic_name=topic_name
+    )
+    publisher_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=publisher_world, topic_name=topic_name
+    )
+
+    try:
+        with publisher_world.modify_world():
+            publisher_world.add_body(
+                Body(name=PrefixedName("modified_right_after_creation_body"))
+            )
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the first modification of the world never reached the receiver"
+        assert receiver_world.get_kinematic_structure_entity_by_name(
+            "modified_right_after_creation_body"
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
 
 
 def test_model_synchronization_body_only(rclpy_node):
@@ -393,7 +611,7 @@ def test_model_synchronization_merge_full_world_stress_test(rclpy_node):
             time.sleep(interval)
 
         raise RuntimeError(
-            f"World synchronization timed out after {i+1} attempts. bodylen: {len(body_hash_1)} vs {len(body_hash_2)}"
+            f"World synchronization timed out after {i + 1} attempts. bodylen: {len(body_hash_1)} vs {len(body_hash_2)}"
         )
 
     w1 = World(name="w1")
@@ -408,8 +626,7 @@ def test_model_synchronization_merge_full_world_stress_test(rclpy_node):
         _world=w2,
     )
     for i in range(10):
-
-        pr2_world = URDFParser.from_file(PR2.get_ros_file_path()).parse()
+        pr2_world = URDFParser.from_file(PR2.get_ros_file_path()).create_world()
 
         w1.merge_world(pr2_world)
         sleep(1)
@@ -423,12 +640,14 @@ def test_model_synchronization_merge_full_world_stress_test(rclpy_node):
 
     w1_connection_hashes = [hash(c) for c in w1.connections]
     w2_connection_hashes = [hash(c) for c in w2.connections]
-    assert (
-        w1_connection_hashes == w2_connection_hashes
-    ), f"w1: {[c.name for c in w1.connections]}, w2: {[c.name for c in w2.connections]}, If this feels flaky, contact @LucaKro"
+    assert w1_connection_hashes == w2_connection_hashes, (
+        f"w1: {[c.name for c in w1.connections]}, w2: {[c.name for c in w2.connections]}, If this feels flaky, contact @LucaKro"
+    )
     assert [d.id for d in w1.degrees_of_freedom] == [
         d.id for d in w2.degrees_of_freedom
-    ], f"w1: {[d.name for d in w1.degrees_of_freedom]}, w2: {[d.name for d in w2.degrees_of_freedom]}, If this feels flaky, contact @LucaKro"
+    ], (
+        f"w1: {[d.name for d in w1.degrees_of_freedom]}, w2: {[d.name for d in w2.degrees_of_freedom]}, If this feels flaky, contact @LucaKro"
+    )
 
     synchronizer_1.close()
     synchronizer_2.close()
@@ -456,7 +675,7 @@ def test_callback_pausing(rclpy_node):
         w1.add_connection(c)
 
     time.sleep(0.2)
-    assert len(ws2.missed_messages) == 2
+    assert len(ws2.missed_messages) == 1
     assert len(w1.kinematic_structure_entities) == 2
     assert len(w2.kinematic_structure_entities) == 0
     assert len(w1.connections) == 1
@@ -470,6 +689,45 @@ def test_callback_pausing(rclpy_node):
     assert len(w2.kinematic_structure_entities) == 2
     assert len(w1.connections) == 1
     assert len(w2.connections) == 1
+
+
+def test_synchronizer_keeps_receiving_while_its_world_is_modified(rclpy_node):
+    """
+    A pause makes the synchronizer buffer inbound updates into ``missed_messages``
+    instead of applying them, and nothing drains that buffer on its own.
+
+    Modifying the
+    world must therefore not pause it: outgoing publications are already deferred by
+    :meth:`WorldSynchronizer._publish_or_defer`.
+    """
+    world = World(name="modified_world")
+    synchronizer = WorldSynchronizer(node=rclpy_node, _world=world)
+
+    with world.modify_world():
+        assert not synchronizer._is_paused
+        world.add_kinematic_structure_entity(Body(name=PrefixedName("b1")))
+
+    assert not synchronizer._is_paused
+
+    synchronizer.close()
+
+
+def test_modify_world_preserves_a_deliberate_pause(rclpy_node):
+    """
+    A caller that paused a synchronizer on purpose keeps it paused across a
+    ``modify_world`` block, so buffered updates are not silently applied behind its
+    back.
+    """
+    world = World(name="paused_world")
+    synchronizer = WorldSynchronizer(node=rclpy_node, _world=world)
+    synchronizer.pause()
+
+    with world.modify_world():
+        world.add_kinematic_structure_entity(Body(name=PrefixedName("b1")))
+
+    assert synchronizer._is_paused
+
+    synchronizer.close()
 
 
 def test_ChangeDifHasHardwareInterface(rclpy_node):
@@ -486,7 +744,6 @@ def test_ChangeDifHasHardwareInterface(rclpy_node):
     )
 
     try:
-
         with w1.modify_world():
             body1 = Body(name=PrefixedName("b1"))
             body2 = Body(name=PrefixedName("b2"))
@@ -494,8 +751,13 @@ def test_ChangeDifHasHardwareInterface(rclpy_node):
             w1.add_kinematic_structure_entity(body2)
             dof = DegreeOfFreedom(name=PrefixedName("dof"))
             w1.add_degree_of_freedom(dof)
-            connection = PrismaticConnection(
-                raw_dof=dof, parent=body1, child=body2, axis=Vector3(1, 1, 1)
+            connection = ScrewAxisConnection(
+                screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                    axis=Vector3.unit_vector(1, 1, 1)
+                ),
+                raw_dof=dof,
+                parent=body1,
+                child=body2,
             )
             w1.add_connection(connection)
 
@@ -554,6 +816,10 @@ def test_semantic_annotation_modifications(rclpy_node):
 
 
 def test_semantic_annotation_modifications_merge_world(rclpy_node):
+    """
+    Merging a world holding a door and its handle into a world reaches the world
+    synchronized with it.
+    """
     w0 = World(name="w0")
     root = Body(name=PrefixedName("root"))
     with w0.modify_world():
@@ -568,7 +834,7 @@ def test_semantic_annotation_modifications_merge_world(rclpy_node):
             name="handle",
             world=w0,
         )
-        door.add(handle)
+        door.add(part=handle)
 
     w1 = World(name="w1")
     w2 = World(name="w2")
@@ -594,6 +860,10 @@ def test_semantic_annotation_modifications_merge_world(rclpy_node):
 def test_semantic_annotation_change_parameter_during_same_modification_block(
     rclpy_node,
 ):
+    """
+    Adding a handle as a part of a drawer in the block that adds both annotations
+    reaches the synchronized world.
+    """
     w1 = World(name="w1")
     w2 = World(name="w2")
 
@@ -623,12 +893,14 @@ def test_semantic_annotation_change_parameter_during_same_modification_block(
     with w1.modify_world():
         w1.add_semantic_annotation(drawer)
         w1.add_semantic_annotation(handle)
-        drawer.add(handle)
+        drawer.add(part=handle)
 
     time.sleep(1)
     assert [hash(sa) for sa in w1.semantic_annotations] == [
         hash(sa) for sa in w2.semantic_annotations
-    ], f"w1: {[sa.name for sa in w1.semantic_annotations]}, w2: {[sa.name for sa in w2.semantic_annotations]}"
+    ], (
+        f"w1: {[sa.name for sa in w1.semantic_annotations]}, w2: {[sa.name for sa in w2.semantic_annotations]}"
+    )
 
 
 def test_synchronize_6dof(rclpy_node):
@@ -655,579 +927,6 @@ def test_synchronize_6dof(rclpy_node):
 
     ws1.close()
     ws2.close()
-
-
-def test_synchronous_state_synchronization(rclpy_node):
-    """
-    When synchronous=True the notify_state_change call blocks until all subscribers have
-    acknowledged receipt, so the remote world is already up-to-date when the call
-    returns.
-    """
-    import rclpy
-    from rclpy.executors import SingleThreadedExecutor
-
-    receiver_node = rclpy.create_node("test_sync_state_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="sync-state-receiver"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
-
-        synchronizer_1 = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-        )
-        synchronizer_2 = WorldSynchronizer(
-            node=receiver_node,
-            _world=w2,
-        )
-
-        # Allow time for publishers/subscribers to discover each other
-        time.sleep(0.2)
-
-        w1.state._data[0, 0] = 1.0
-        w1.notify_state_change()
-
-        # With synchronous publishing the state must already be propagated
-        # by the time notify_state_change returns.
-        assert w1.state._data[0, 0] == w2.state._data[0, 0]
-
-        synchronizer_1.close()
-        synchronizer_2.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
-
-
-def test_synchronous_model_synchronization(rclpy_node):
-    """
-    When synchronous=True the modify_world call blocks until all subscribers acknowledge
-    receipt, so the remote world is already up-to-date when the call returns.
-    """
-    import rclpy
-    from rclpy.executors import SingleThreadedExecutor
-
-    receiver_node = rclpy.create_node("test_sync_model_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="sync-model-receiver"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = World(name="w1")
-        w2 = World(name="w2")
-
-        synchronizer_1 = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-        )
-        synchronizer_2 = WorldSynchronizer(
-            node=receiver_node,
-            _world=w2,
-        )
-
-        # Allow time for publishers/subscribers to discover each other
-        time.sleep(0.5)
-
-        with w1.modify_world():
-            new_body = Body(name=PrefixedName("b3"))
-            b3_id = new_body.id
-            w1.add_kinematic_structure_entity(new_body)
-
-        # With synchronous publishing the model must already be propagated
-        # by the time modify_world returns.
-        assert len(w2.kinematic_structure_entities) == 1
-        assert w2.get_kinematic_structure_entity_by_id(b3_id)
-
-        synchronizer_1.close()
-        synchronizer_2.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
-
-
-def test_synchronous_publish_blocks_until_receiver_acknowledges(rclpy_node):
-    """
-    Test whether synchronous publication genuinely blocks the caller until the remote
-    subscriber acknowledges, rather than succeeding by coincidence.
-
-    Uses a second ROS node (distinct ``node_name``) so the acknowledgment protocol can
-    distinguish sender from receiver.  The receiver's acknowledgment publisher is
-    intercepted so that acknowledgments are captured but not sent.  We then verify that
-    the sender thread stays blocked, release the captured acknowledgments, and confirm
-    that the sender unblocks.
-    """
-    import rclpy
-    from rclpy.executors import SingleThreadedExecutor
-
-    receiver_node = rclpy.create_node("test_receiver_node")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="receiver-executor"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
-
-        synchronizer_1 = WorldSynchronizer(node=rclpy_node, _world=w1, synchronous=True)
-        synchronizer_2 = WorldSynchronizer(node=receiver_node, _world=w2)
-
-        # Allow time for publishers/subscribers to discover each other
-        time.sleep(0.2)
-
-        # Intercept the receiver's acknowledgment publisher: capture outgoing
-        # acknowledgments without actually publishing them so the sender never
-        # gets an acknowledgment from the receiver node.
-        real_acknowledgment_publisher = synchronizer_2.acknowledge_publisher
-        captured_acknowledgments = []
-
-        class _AcknowledgmentInterceptor:
-            """
-            Drop-in replacement that records but does not send acknowledgments.
-            """
-
-            def publish(self, msg):
-                captured_acknowledgments.append(msg)
-
-        synchronizer_2.acknowledge_publisher = _AcknowledgmentInterceptor()
-
-        # Trigger a synchronous state change in a background thread. It
-        # should block because the receiver's acknowledgment will never arrive.
-        w1.state._data[0, 0] = 1.0
-        publish_done = threading.Event()
-
-        def do_publish():
-            w1.notify_state_change()
-            publish_done.set()
-
-        thread = threading.Thread(target=do_publish, daemon=True)
-        thread.start()
-
-        # Give the executor enough time to deliver the message and process
-        # the sender's self-acknowledgment.  The sender must still be blocked
-        # because the receiver's acknowledgment was intercepted.
-        time.sleep(0.5)
-        assert (
-            not publish_done.is_set()
-        ), "Synchronous publish must block until the receiver acknowledges"
-
-        # Now release the captured acknowledgments via the real publisher.
-        for msg in captured_acknowledgments:
-            real_acknowledgment_publisher.publish(msg)
-
-        # The sender should unblock promptly.
-        thread.join(timeout=5)
-        assert (
-            publish_done.is_set()
-        ), "Synchronous publish must unblock after the receiver acknowledges"
-
-        # The state should also be propagated because the receiver's
-        # subscription callback still applied the message (only the
-        # acknowledgment was intercepted, not message processing).
-        assert w1.state._data[0, 0] == w2.state._data[0, 0]
-
-        synchronizer_2.acknowledge_publisher = real_acknowledgment_publisher
-        synchronizer_1.close()
-        synchronizer_2.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
-
-
-@dataclass
-class _SynchronizerWithNoOpSubscriptionHandling(Synchronizer):
-    """
-    Concrete :class:`Synchronizer` that ignores incoming messages, so tests can exercise
-    the base class's discovery/acknowledgment logic without a real message type.
-    """
-
-    def _subscription_callback(self, msg):
-        pass
-
-
-@dataclass
-class _FakeSubscriptionInfo:
-    """
-    Stand-in for the objects ``Node.get_subscriptions_info_by_topic`` returns, exposing
-    only the ``node_name`` attribute :meth:`Synchronizer._snapshot_subscribers` reads.
-    """
-
-    node_name: str
-    """
-    The name of the node the fake subscription belongs to.
-    """
-
-
-@dataclass
-class _DiscoveryLaggingNode:
-    """
-    Fake ``rclpy`` node whose ``get_subscriptions_info_by_topic`` walks through a
-    caller-supplied sequence of subscriber counts, simulating ROS graph discovery
-    gradually catching up with a remote subscriber created moments earlier.
-    """
-
-    own_name: str
-    """
-    The name reported by :meth:`get_name`, used to identify this node's own
-    subscriptions.
-    """
-
-    subscriber_counts: List[int]
-    """
-    The sequence of subscriber counts successive calls to
-    :meth:`get_subscriptions_info_by_topic` walk through.
-    """
-
-    _remaining_subscriber_counts: List[int] = field(init=False, repr=False)
-    """
-    Unconsumed prefix of :attr:`subscriber_counts`.
-    """
-
-    _last_subscriber_count: int = field(init=False, default=0, repr=False)
-    """
-    The most recently consumed subscriber count, repeated once :attr:`subscriber_counts`
-    is exhausted.
-    """
-
-    def __post_init__(self):
-        self._remaining_subscriber_counts = list(self.subscriber_counts)
-
-    def create_subscription(self, *args, **kwargs):
-        return None
-
-    def create_publisher(self, *args, **kwargs):
-        return None
-
-    def get_name(self) -> str:
-        return self.own_name
-
-    def get_subscriptions_info_by_topic(self, topic_name: str):
-        if self._remaining_subscriber_counts:
-            self._last_subscriber_count = self._remaining_subscriber_counts.pop(0)
-        return [
-            _FakeSubscriptionInfo(node_name=f"remote_subscriber_{i}")
-            for i in range(self._last_subscriber_count)
-        ]
-
-
-def test_snapshot_subscribers_waits_for_discovery_to_stabilize():
-    """
-    Regression test: a subscriber count that is still climbing (discovery catching up
-    with a just-created remote subscriber) must not be treated as final on the first
-    read, since an under-count would silently break the synchronous-publish contract in
-    :meth:`Synchronizer.publish`.
-    """
-    node = _DiscoveryLaggingNode(own_name="sender_node", subscriber_counts=[0, 1, 1])
-    synchronizer = _SynchronizerWithNoOpSubscriptionHandling(
-        node=node, topic_name="/test_topic"
-    )
-    synchronizer._subscriber_discovery_grace_period = timedelta(seconds=1.0)
-    synchronizer._subscriber_discovery_poll_interval = timedelta(seconds=0.01)
-
-    count = synchronizer._snapshot_subscribers_after_discovery_settles()
-
-    assert count == 1
-
-
-def test_snapshot_subscribers_falls_back_to_highest_sample_not_last_sample():
-    """
-    If the subscriber count fluctuates without ever settling, the highest sample seen
-    must be used, not merely the most recently read one: under-counting silently breaks
-    the synchronous-publish contract (the bug this method fixes), so a transient dip in
-    the final sample taken before the grace period elapses must not discard a higher
-    count that was already observed.
-    """
-    node = _DiscoveryLaggingNode(
-        own_name="sender_node", subscriber_counts=[0, 3, 1, 3, 1, 3, 1, 3, 1]
-    )
-    synchronizer = _SynchronizerWithNoOpSubscriptionHandling(
-        node=node, topic_name="/test_topic"
-    )
-    synchronizer._subscriber_discovery_grace_period = timedelta(seconds=0.05)
-    synchronizer._subscriber_discovery_poll_interval = timedelta(seconds=0.01)
-
-    count = synchronizer._snapshot_subscribers_after_discovery_settles()
-
-    assert count == 3
-
-
-def test_snapshot_subscribers_gives_up_after_grace_period_elapses():
-    """
-    If the subscriber count never stabilizes within the grace period, the settled
-    snapshot must return promptly instead of blocking indefinitely.
-    """
-    node = _DiscoveryLaggingNode(
-        own_name="sender_node", subscriber_counts=list(range(1000))
-    )
-    synchronizer = _SynchronizerWithNoOpSubscriptionHandling(
-        node=node, topic_name="/test_topic"
-    )
-    synchronizer._subscriber_discovery_grace_period = timedelta(seconds=0.05)
-    synchronizer._subscriber_discovery_poll_interval = timedelta(seconds=0.01)
-
-    start = time.monotonic()
-    count = synchronizer._snapshot_subscribers_after_discovery_settles()
-    elapsed = time.monotonic() - start
-
-    assert elapsed < 0.5
-    assert count >= 0
-
-
-def test_synchronous_publish_settles_promptly_with_multiple_real_subscribers(
-    rclpy_node,
-):
-    """
-    Regression test against real ROS discovery (no fakes): with several concurrently
-    created real subscribers and no graph churn, the highest-observed-count fallback in
-    :meth:`Synchronizer._snapshot_subscribers_after_discovery_settles` must settle on
-    the true, stable subscriber count, so synchronous publication returns promptly
-    instead of paying the ``wait_for_synchronization_timeout`` wait.
-    """
-    w1 = create_dummy_world()
-    synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=w1,
-        synchronous=True,
-        wait_for_synchronization_timeout=2.0,
-    )
-
-    receiver_nodes = []
-    receiver_executors = []
-    receiver_threads = []
-    receiver_worlds = []
-    receiver_synchronizers = []
-    try:
-        for index in range(3):
-            node = rclpy.create_node(f"real_discovery_receiver_{index}")
-            executor = SingleThreadedExecutor()
-            executor.add_node(node)
-            thread = threading.Thread(target=executor.spin, daemon=True)
-            thread.start()
-            world = create_dummy_world()
-            synchronizer = WorldSynchronizer(node=node, _world=world)
-            receiver_nodes.append(node)
-            receiver_executors.append(executor)
-            receiver_threads.append(thread)
-            receiver_worlds.append(world)
-            receiver_synchronizers.append(synchronizer)
-
-        time.sleep(0.3)
-
-        w1.state._data[0, 0] = 1.0
-        start = time.monotonic()
-        w1.notify_state_change()
-        elapsed = time.monotonic() - start
-
-        assert elapsed < synchronizer_1.wait_for_synchronization_timeout, (
-            "With a stable, accurately discovered subscriber count, synchronous "
-            "publish must not pay the timeout wait"
-        )
-        for world in receiver_worlds:
-            assert world.state._data[0, 0] == 1.0
-
-        synchronizer_1.close()
-    finally:
-        for synchronizer in receiver_synchronizers:
-            synchronizer.close()
-        for executor in receiver_executors:
-            executor.shutdown()
-        for thread in receiver_threads:
-            thread.join(timeout=2.0)
-        for node in receiver_nodes:
-            node.destroy_node()
-
-
-def test_overcounted_expected_acknowledgments_times_out_but_recovers_on_next_publish(
-    rclpy_node,
-):
-    """
-    Addresses the PR #448 review concern: falling back to the *highest* observed
-    subscriber count could make ``_expected_acknowledgment_count`` exceed the number of
-    subscribers that will actually acknowledge, if the highest sample was a transient
-    discovery artifact rather than the true, settled count.
-
-    An over-count must never turn into a real deadlock. It can only ever cost the
-    existing, already-logged ``wait_for_synchronization_timeout`` wait on the single
-    affected publish - the call must still return, the message must still have been
-    delivered to the real subscriber, and the very next publish must recompute the count
-    fresh and return promptly instead of staying wedged.
-    """
-    receiver_node = rclpy.create_node("test_overcount_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="overcount-receiver"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
-
-        synchronizer_1 = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-            wait_for_synchronization_timeout=1.0,
-        )
-        synchronizer_2 = WorldSynchronizer(node=receiver_node, _world=w2)
-
-        time.sleep(0.2)
-
-        real_snapshot = synchronizer_1._snapshot_subscribers_after_discovery_settles
-
-        def snapshot_overcounted_by_one():
-            # Simulate a highest-sample fallback that overshoots the true, live
-            # subscriber count by one - exactly the scenario the reviewer raised.
-            return real_snapshot() + 1
-
-        synchronizer_1._snapshot_subscribers_after_discovery_settles = (
-            snapshot_overcounted_by_one
-        )
-
-        w1.state._data[0, 0] = 1.0
-        publish_done = threading.Event()
-
-        def do_publish():
-            w1.notify_state_change()
-            publish_done.set()
-
-        start = time.monotonic()
-        thread = threading.Thread(target=do_publish, daemon=True)
-        thread.start()
-        thread.join(timeout=synchronizer_1.wait_for_synchronization_timeout + 3.0)
-        elapsed = time.monotonic() - start
-
-        assert publish_done.is_set(), (
-            "An over-counted expected-acknowledgment-count must time out, not block "
-            "forever - this is the reviewer's deadlock concern"
-        )
-        assert elapsed >= synchronizer_1.wait_for_synchronization_timeout
-        assert elapsed < synchronizer_1.wait_for_synchronization_timeout + 3.0
-
-        # The real subscriber still received and applied the message - only the
-        # (phantom) extra acknowledgment was missing.
-        assert w1.state._data[0, 0] == w2.state._data[0, 0]
-
-        # Restore accurate counting and confirm the synchronizer self-heals: the very
-        # next publish must not pay the timeout again.
-        synchronizer_1._snapshot_subscribers_after_discovery_settles = real_snapshot
-
-        w1.state._data[0, 1] = 2.0
-        start = time.monotonic()
-        w1.notify_state_change()
-        elapsed = time.monotonic() - start
-
-        assert elapsed < 1.5, (
-            "A transient over-count must not permanently wedge the synchronizer - the "
-            "next publish recomputes the count fresh and should return promptly"
-        )
-        assert w1.state._data[0, 1] == w2.state._data[0, 1]
-
-        synchronizer_1.close()
-        synchronizer_2.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
-
-
-def test_subscriber_disconnecting_during_discovery_grace_period_does_not_hang_forever(
-    rclpy_node,
-):
-    """
-    Exercises real ROS graph churn (no fakes): a subscriber that appears and then
-    disconnects again while
-    :meth:`Synchronizer._snapshot_subscribers_after_discovery_settles` is still polling
-    can make the settled count reflect a subscriber that is no longer actually there by
-    the time :meth:`Synchronizer.publish` sends the message.
-
-    Whether this particular run manages to trigger an over-count depends on ROS
-    discovery timing and is intentionally not asserted directly; what must always hold
-    is that publish is bounded by ``wait_for_synchronization_timeout``, never blocks
-    forever, and recovers on the next publish once the graph has settled.
-    """
-    w1 = create_dummy_world()
-    synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=w1,
-        synchronous=True,
-        wait_for_synchronization_timeout=1.0,
-    )
-    synchronizer_1._subscriber_discovery_grace_period = timedelta(seconds=0.3)
-    synchronizer_1._subscriber_discovery_poll_interval = timedelta(seconds=0.02)
-
-    flapping_node = rclpy.create_node("flapping_subscriber")
-    flapping_subscription = flapping_node.create_subscription(
-        std_msgs.msg.String,
-        topic=synchronizer_1.topic_name,
-        callback=lambda msg: None,
-        qos_profile=10,
-    )
-
-    def disconnect_shortly_after_appearing():
-        time.sleep(0.05)
-        flapping_node.destroy_subscription(flapping_subscription)
-
-    flap_thread = threading.Thread(
-        target=disconnect_shortly_after_appearing, daemon=True
-    )
-    flap_thread.start()
-
-    try:
-        w1.state._data[0, 0] = 1.0
-        publish_done = threading.Event()
-
-        def do_publish():
-            w1.notify_state_change()
-            publish_done.set()
-
-        start = time.monotonic()
-        thread = threading.Thread(target=do_publish, daemon=True)
-        thread.start()
-        thread.join(timeout=synchronizer_1.wait_for_synchronization_timeout + 3.0)
-        elapsed = time.monotonic() - start
-
-        assert (
-            publish_done.is_set()
-        ), "Real ROS discovery churn must not hang publish() forever"
-        assert elapsed < synchronizer_1.wait_for_synchronization_timeout + 3.0
-
-        # Recovery: once the flapping subscriber is gone and the graph has settled, the
-        # next synchronous publish (with zero live subscribers now) must return quickly
-        # rather than paying another timeout.
-        flap_thread.join(timeout=2.0)
-        time.sleep(0.5)
-
-        w1.state._data[0, 1] = 2.0
-        start = time.monotonic()
-        w1.notify_state_change()
-        elapsed = time.monotonic() - start
-        assert elapsed < 1.5
-
-        synchronizer_1.close()
-    finally:
-        flap_thread.join(timeout=2.0)
-        flapping_node.destroy_node()
 
 
 def test_compute_state_changes_no_changes(rclpy_node):
@@ -1275,6 +974,9 @@ def test_compute_state_changes_nan_handling(rclpy_node):
 
 
 def test_attribute_updates(rclpy_node):
+    """
+    New annotations, and adding one as a part of another, reach the synchronized world.
+    """
     world1 = World(name="w1")
     world2 = World(name="w2")
     world1._id = uuid.UUID(int=1)
@@ -1306,22 +1008,26 @@ def test_attribute_updates(rclpy_node):
     time.sleep(1)
     assert [hash(sa) for sa in world1.semantic_annotations] == [
         hash(sa) for sa in world2.semantic_annotations
-    ], f"{[sa.name for sa in world1.semantic_annotations]} vs {[sa.name for sa in world2.semantic_annotations]}"
+    ], (
+        f"{[sa.name for sa in world1.semantic_annotations]} vs {[sa.name for sa in world2.semantic_annotations]}"
+    )
 
     with world1.modify_world():
-        fridge.add(door)
+        fridge.add(part=door)
 
     time.sleep(1)
     assert [hash(sa) for sa in world1.semantic_annotations] == [
         hash(sa) for sa in world2.semantic_annotations
-    ], f"{[sa.name for sa in world1.semantic_annotations]} vs {[sa.name for sa in world2.semantic_annotations]}"
+    ], (
+        f"{[sa.name for sa in world1.semantic_annotations]} vs {[sa.name for sa in world2.semantic_annotations]}"
+    )
 
 
 @dataclass(eq=False)
 class TestAnnotation(SemanticAnnotation):
     value: str = "default"
-    entity: Optional[Body] = None
-    entities: List[Body] = field(default_factory=list, hash=False)
+    entity: Body | None = None
+    entities: list[Body] = field(default_factory=list, hash=False)
 
     @synchronized_attribute_modification
     def update_value(self, new_value: str):
@@ -1415,6 +1121,9 @@ def test_synchronized_attribute_modification(rclpy_node):
 
 
 def test_attribute_update_modification_apply_direct():
+    """
+    An attribute update applied directly to a world changes the attributes it names.
+    """
     w = World(name="w")
     b1 = Body(name=PrefixedName("b1"))
     anno = TestAnnotation(name=PrefixedName("anno"))
@@ -1431,7 +1140,7 @@ def test_attribute_update_modification_apply_direct():
             )
         ],
     )
-    mod.apply(w)
+    mod.apply(world=w)
     assert anno.value == "direct_value"
 
     # Test entity reference update
@@ -1441,7 +1150,7 @@ def test_attribute_update_modification_apply_direct():
             JSONAttributeDiff(attribute_name="entity", added_values=[to_json(b1.id)])
         ],
     )
-    mod.apply(w)
+    mod.apply(world=w)
     assert anno.entity == b1
 
     # Test list update (add)
@@ -1451,7 +1160,7 @@ def test_attribute_update_modification_apply_direct():
             JSONAttributeDiff(attribute_name="entities", added_values=[to_json(b1.id)])
         ],
     )
-    mod.apply(w)
+    mod.apply(world=w)
     assert b1 in anno.entities
 
     # Test list update (remove)
@@ -1463,7 +1172,7 @@ def test_attribute_update_modification_apply_direct():
             )
         ],
     )
-    mod.apply(w)
+    mod.apply(world=w)
     assert b1 not in anno.entities
 
 
@@ -1566,7 +1275,7 @@ def test_nested_modify_world_publish_changes_true_false(rclpy_node):
 
     assert len(w1.kinematic_structure_entities) == len(w2.kinematic_structure_entities)
 
-    with pytest.raises(BrokenWorldModificationHistoryError):
+    with pytest.raises(PartiallyAppliedWorldModificationError):
         with w1.modify_world():
             handle = Handle.create_with_new_body_in_world("handle", w1)
 
@@ -1613,9 +1322,9 @@ def test_world_state_update_serialization_round_trip():
     """
     Verify that WorldStateUpdate survives a to_json/from_json round trip.
     """
-    meta = MetaData(node_name="test_node", process_id=42)
+    origin = MessageOrigin(sender=Sender(node_name="test_node", process_id=42))
     original = WorldStateUpdate(
-        meta_data=meta,
+        position=StreamPosition(origin=origin, sequence_number=3),
         ids=[uuid.uuid4(), uuid.uuid4()],
         states=[1.5, 2.5],
     )
@@ -1624,92 +1333,26 @@ def test_world_state_update_serialization_round_trip():
     restored = from_json(serialized)
 
     assert isinstance(restored, WorldStateUpdate)
-    assert restored.meta_data.node_name == original.meta_data.node_name
-    assert restored.meta_data.process_id == original.meta_data.process_id
+    assert restored.position == original.position
     assert restored.ids == original.ids
     assert restored.states == original.states
-    assert restored.publication_event_id == original.publication_event_id
 
 
 def test_load_model_serialization_round_trip():
     """
     Verify that LoadModel survives a to_json/from_json round trip.
     """
-    meta = MetaData(node_name="loader", process_id=99)
-    original = LoadModel(meta_data=meta, primary_key=7)
+    origin = MessageOrigin(sender=Sender(node_name="loader", process_id=99))
+    original = LoadModel(
+        position=StreamPosition(origin=origin, sequence_number=5), primary_key=7
+    )
 
     serialized = to_json(original)
     restored = from_json(serialized)
 
     assert isinstance(restored, LoadModel)
     assert restored.primary_key == 7
-    assert restored.meta_data.node_name == "loader"
-    assert restored.publication_event_id == original.publication_event_id
-
-
-def test_acknowledgment_serialization_round_trip():
-    """
-    Verify that Acknowledgment survives a to_json/from_json round trip.
-    """
-    event_id = uuid.uuid4()
-    meta = MetaData(node_name="acknowledgment_node", process_id=1)
-    original = Acknowledgment(publication_event_id=event_id, node_meta_data=meta)
-
-    serialized = to_json(original)
-    restored = from_json(serialized)
-
-    assert isinstance(restored, Acknowledgment)
-    assert restored.publication_event_id == event_id
-    assert restored.node_meta_data.node_name == "acknowledgment_node"
-    assert restored.node_meta_data.process_id == 1
-
-
-def test_acknowledgement_with_missed_messages(rclpy_node):
-    import rclpy
-    from rclpy.executors import SingleThreadedExecutor
-
-    receiver_node = rclpy.create_node("test_sync_state_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="sync-state-receiver"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
-
-        synchronizer_1 = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-        )
-        synchronizer_2 = WorldSynchronizer(
-            node=receiver_node,
-            _world=w2,
-        )
-        synchronizer_2.pause()
-
-        # Allow time for publishers/subscribers to discover each other
-        time.sleep(0.5)
-
-        w1.state._data[0, 0] = 1.0
-        w1.notify_state_change()
-
-        # the notify should time out giving us the old state
-        assert w2.state._data[0, 0] == 0
-        synchronizer_2.apply_missed_messages()
-        # after apply message we should have the correct state
-        assert w1.state._data[0, 0] == w2.state._data[0, 0]
-
-        synchronizer_1.close()
-        synchronizer_2.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
+    assert restored.position == original.position
 
 
 def test_simultaneous_state_and_model_updates(rclpy_node):
@@ -1725,14 +1368,23 @@ def test_simultaneous_state_and_model_updates(rclpy_node):
     with w1.modify_world():
         w1.add_body(b1)
         w1.add_body(b2)
-        connection = PrismaticConnection.create_with_dofs(
-            world=w1, parent=b1, child=b2, axis=Vector3.X()
+        connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
+            world=w1,
+            parent=b1,
+            child=b2,
         )
         w1.add_connection(connection)
 
     sleep(1)
 
-    synced_connection = w2.get_connections_by_type(PrismaticConnection)[0]
+    synced_connection = [
+        connection
+        for connection in w2.get_connections_by_type(ScrewAxisConnection)
+        if connection.behaves_like_a_prismatic_connection
+    ][0]
 
     with w2.modify_world():
         connection.position = 1
@@ -1787,9 +1439,10 @@ def test_two_parallel_modify_world_on_same_instance_are_serialized():
     assert sum(n.startswith("b_") for n in names) == 5
 
 
-def test_modify_world_then_sync_state_no_deadlock(rclpy_node):
+def test_state_changed_inside_a_model_change_arrives_with_the_model(rclpy_node):
     """
-    Synchronous state publish inside/after model change must not deadlock.
+    A state change made inside a modification reaches the other world together with the
+    model it belongs to.
     """
     receiver_node = rclpy.create_node("lock_order_receiver")
     receiver_executor = SingleThreadedExecutor()
@@ -1802,15 +1455,12 @@ def test_modify_world_then_sync_state_no_deadlock(rclpy_node):
         w1 = World(name="w1")
         w2 = World(name="w2")
 
-        ws1 = WorldSynchronizer(node=rclpy_node, _world=w1, synchronous=True)
+        ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
         ws2 = WorldSynchronizer(node=receiver_node, _world=w2)
-
-        time.sleep(0.2)
 
         with w1.modify_world():
             w1.add_body(Body(name=PrefixedName("b")))
-            # trigger a synchronous publish while still reasonably close
-            # to the model change to stress ordering
+            # change the state while still inside the modification to stress ordering
             if len(w1.state) > 0:
                 w1.state._data[0, 0] = 0.5
                 w1.notify_state_change()
@@ -1827,9 +1477,9 @@ def test_modify_world_then_sync_state_no_deadlock(rclpy_node):
         receiver_node.destroy_node()
 
 
-def test_sync_model_vs_async_state_no_deadlock(rclpy_node):
+def test_model_change_arrives_while_state_updates_are_published(rclpy_node):
     """
-    A synchronous model publish must not deadlock with an async state publish.
+    A model change reaches the other world even while state updates are streaming.
     """
     receiver_node = rclpy.create_node("recv_node")
     from rclpy.executors import SingleThreadedExecutor
@@ -1844,7 +1494,7 @@ def test_sync_model_vs_async_state_no_deadlock(rclpy_node):
         w1 = World(name="w1")
         w2 = World(name="w2")
 
-        ws1 = WorldSynchronizer(node=rclpy_node, _world=w1, synchronous=True)
+        ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
         ws2 = WorldSynchronizer(node=receiver_node, _world=w2)
 
         # Seed a root
@@ -2036,18 +1686,20 @@ def test_world_update_serialization_round_trip():
     import json
 
     w = create_dummy_world()
-    meta = MetaData(node_name="test_node", process_id=1, world_id=w._id)
+    origin = MessageOrigin(
+        sender=Sender(node_name="test_node", process_id=1), model_id=w._id
+    )
     state_msg = WorldStateUpdate(
-        meta_data=meta,
+        position=StreamPosition(origin=origin),
         ids=list(w.state.keys())[:2],
         states=[0.1, 0.2],
     )
-    update = WorldUpdate(meta_data=meta, state_update=state_msg)
+    update = WorldUpdate(position=StreamPosition(origin=origin), state_update=state_msg)
 
     serialized = json.dumps(to_json(update))
     restored = from_json(json.loads(serialized))
 
-    assert restored.meta_data.node_name == update.meta_data.node_name
+    assert restored.position == update.position
     assert restored.modification_block is None
     assert restored.state_update is not None
     assert restored.state_update.states == [0.1, 0.2]
@@ -2062,7 +1714,6 @@ def test_world_synchronizer_basic_state_sync(rclpy_node):
 
     ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
     ws2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.2)
 
     w1.state._data[0, 0] = 3.14
     w1.notify_state_change()
@@ -2083,15 +1734,19 @@ def test_world_synchronizer_basic_model_sync(rclpy_node):
 
     ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
     ws2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.2)
 
     b1 = Body(name=PrefixedName("ws_b1"))
     b2 = Body(name=PrefixedName("ws_b2"))
     with w1.modify_world():
         w1.add_body(b1)
         w1.add_body(b2)
-        conn = PrismaticConnection.create_with_dofs(
-            world=w1, parent=b1, child=b2, axis=Vector3.X()
+        conn = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
+            world=w1,
+            parent=b1,
+            child=b2,
         )
         w1.add_connection(conn)
 
@@ -2112,7 +1767,6 @@ def test_world_synchronizer_ordering_no_key_error_after_model_change(rclpy_node)
 
     ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
     ws2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.2)
 
     key_error_caught = threading.Event()
     original_apply_state = ws2._apply_state
@@ -2130,8 +1784,13 @@ def test_world_synchronizer_ordering_no_key_error_after_model_change(rclpy_node)
     with w1.modify_world():
         w1.add_body(b1)
         w1.add_body(b2)
-        conn = PrismaticConnection.create_with_dofs(
-            world=w1, parent=b1, child=b2, axis=Vector3.X()
+        conn = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
+            world=w1,
+            parent=b1,
+            child=b2,
         )
         w1.add_connection(conn)
 
@@ -2157,7 +1816,6 @@ def test_world_synchronizer_missed_messages_applied_in_order(rclpy_node):
 
     ws1 = WorldSynchronizer(node=rclpy_node, _world=w1)
     ws2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.2)
 
     ws2.pause()
 
@@ -2176,174 +1834,6 @@ def test_world_synchronizer_missed_messages_applied_in_order(rclpy_node):
 
     ws1.close()
     ws2.close()
-
-
-def test_synchronize_model_false_suppresses_outgoing_model(rclpy_node):
-    """
-    When synchronize_model=False, local model changes are not published to peers.
-    """
-    world_1 = World(name="sync_model_false_w1")
-    world_2 = World(name="sync_model_false_w2")
-
-    world_synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_1,
-        synchronize_model=False,
-    )
-    world_synchronizer_2 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_2,
-    )
-
-    time.sleep(0.2)
-
-    with world_1.modify_world():
-        new_body = Body(name=PrefixedName("suppressed_body"))
-        world_1.add_kinematic_structure_entity(new_body)
-
-    time.sleep(0.3)
-
-    assert len(world_1.kinematic_structure_entities) == 1
-    assert (
-        len(world_2.kinematic_structure_entities) == 0
-    ), "world_2 must not receive model changes when synchronize_model=False on sender"
-
-    world_synchronizer_1.close()
-    world_synchronizer_2.close()
-
-
-def test_synchronize_model_false_still_receives_incoming_model(rclpy_node):
-    """
-    Even when synchronize_model=False, the synchronizer still applies incoming model
-    messages.
-    """
-    world_1 = World(name="recv_model_w1")
-    world_2 = World(name="recv_model_w2")
-
-    world_synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_1,
-    )
-    world_synchronizer_2 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_2,
-        synchronize_model=False,
-    )
-
-    time.sleep(0.2)
-
-    with world_1.modify_world():
-        new_body = Body(name=PrefixedName("incoming_body"))
-        body_identifier = new_body.id
-        world_1.add_kinematic_structure_entity(new_body)
-
-    time.sleep(0.3)
-
-    assert (
-        world_2.get_kinematic_structure_entity_by_id(body_identifier) is not None
-    ), "world_2 must still receive and apply model changes even when synchronize_model=False"
-
-    world_synchronizer_1.close()
-    world_synchronizer_2.close()
-
-
-def test_synchronize_state_false_suppresses_outgoing_state(rclpy_node):
-    """
-    When synchronize_state=False, local state changes are not published to peers.
-    """
-    world_1 = create_dummy_world()
-    world_2 = create_dummy_world()
-
-    world_synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_1,
-        synchronize_state=False,
-    )
-    world_synchronizer_2 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_2,
-    )
-
-    time.sleep(0.2)
-
-    world_1.state._data[0, 0] = 7.77
-    world_1.notify_state_change()
-
-    time.sleep(0.3)
-
-    assert world_2.state._data[0, 0] != pytest.approx(
-        7.77, abs=1e-6
-    ), "world_2 must not receive state changes when synchronize_state=False on sender"
-
-    world_synchronizer_1.close()
-    world_synchronizer_2.close()
-
-
-def test_synchronize_state_false_still_receives_incoming_state(rclpy_node):
-    """
-    Even when synchronize_state=False, the synchronizer still applies incoming state
-    messages.
-    """
-    world_1 = create_dummy_world()
-    world_2 = create_dummy_world()
-
-    world_synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_1,
-    )
-    world_synchronizer_2 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_2,
-        synchronize_state=False,
-    )
-
-    time.sleep(0.2)
-
-    world_1.state._data[0, 0] = 4.44
-    world_1.notify_state_change()
-
-    time.sleep(0.3)
-
-    assert world_2.state._data[0, 0] == pytest.approx(
-        4.44, abs=1e-9
-    ), "world_2 must still receive and apply state changes even when synchronize_state=False"
-
-    world_synchronizer_1.close()
-    world_synchronizer_2.close()
-
-
-def test_synchronize_both_false_suppresses_all_outgoing(rclpy_node):
-    """
-    When both flags are False, no outgoing messages are published.
-    """
-    world_1 = World(name="both_false_w1")
-    world_2 = World(name="both_false_w2")
-
-    world_synchronizer_1 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_1,
-        synchronize_model=False,
-        synchronize_state=False,
-    )
-    world_synchronizer_2 = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world_2,
-    )
-
-    time.sleep(0.2)
-
-    with world_1.modify_world():
-        new_body = Body(name=PrefixedName("silent_body"))
-        world_1.add_kinematic_structure_entity(new_body)
-
-    time.sleep(0.3)
-
-    assert (
-        len(world_2.kinematic_structure_entities) == 0
-    ), "world_2 must not receive anything when both synchronize flags are False"
-
-    world_synchronizer_1.close()
-    world_synchronizer_2.close()
 
 
 def test_stop_is_idempotent(rclpy_node):
@@ -2368,12 +1858,12 @@ def test_stop_without_close_leaves_ros_resources_alive(rclpy_node):
 
     world_synchronizer.stop()
 
-    assert (
-        world_synchronizer.subscriber is not None
-    ), "subscriber must remain alive after stop() — only close() destroys ROS resources"
-    assert (
-        world_synchronizer.publisher is not None
-    ), "publisher must remain alive after stop() — only close() destroys ROS resources"
+    assert world_synchronizer.subscriber is not None, (
+        "subscriber must remain alive after stop() — only close() destroys ROS resources"
+    )
+    assert world_synchronizer.publisher is not None, (
+        "publisher must remain alive after stop() — only close() destroys ROS resources"
+    )
 
     world_synchronizer.close()
 
@@ -2412,28 +1902,6 @@ def test_stop_deregisters_from_state_change_callbacks(rclpy_node):
     world_synchronizer.close()
 
 
-def test_stop_with_synchronize_model_false_does_not_touch_model_callbacks(rclpy_node):
-    """
-    Stop() must not try to remove from model_change_callbacks when
-    synchronize_model=False.
-    """
-    world = World(name="stop_no_model_reg_world")
-    world_synchronizer = WorldSynchronizer(
-        node=rclpy_node,
-        _world=world,
-        synchronize_model=False,
-    )
-
-    assert (
-        world_synchronizer not in world.get_world_model_manager().model_change_callbacks
-    )
-
-    world_synchronizer.stop()
-    world_synchronizer.stop()
-
-    world_synchronizer.close()
-
-
 def test_apply_missed_messages_interleaved_model_and_state(rclpy_node):
     """
     Messages buffered while paused are applied in order even when model and state
@@ -2446,8 +1914,6 @@ def test_apply_missed_messages_interleaved_model_and_state(rclpy_node):
     world_synchronizer_1 = WorldSynchronizer(node=rclpy_node, _world=world_1)
     world_synchronizer_2 = WorldSynchronizer(node=rclpy_node, _world=world_2)
 
-    time.sleep(0.2)
-
     world_synchronizer_2.pause()
 
     body_1 = Body(name=PrefixedName("interleaved_b1"))
@@ -2456,8 +1922,13 @@ def test_apply_missed_messages_interleaved_model_and_state(rclpy_node):
     with world_1.modify_world():
         world_1.add_body(body_1)
         world_1.add_body(body_2)
-        prismatic_connection = PrismaticConnection.create_with_dofs(
-            world=world_1, parent=body_1, child=body_2, axis=Vector3.X()
+        prismatic_connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
+            world=world_1,
+            parent=body_1,
+            child=body_2,
         )
         world_1.add_connection(prismatic_connection)
 
@@ -2468,18 +1939,20 @@ def test_apply_missed_messages_interleaved_model_and_state(rclpy_node):
 
     time.sleep(0.2)
 
-    assert (
-        len(world_synchronizer_2.missed_messages) == 3
-    ), "expected at least a model message and a state message to be buffered"
+    assert len(world_synchronizer_2.missed_messages) == 2, (
+        "expected a model message and a state message to be buffered"
+    )
     assert len(world_2.kinematic_structure_entities) == 0
 
     world_synchronizer_2.resume()
     world_synchronizer_2.apply_missed_messages()
 
     assert len(world_2.kinematic_structure_entities) == 2
-    synchronized_prismatic_connections = world_2.get_connections_by_type(
-        PrismaticConnection
-    )
+    synchronized_prismatic_connections = [
+        connection
+        for connection in world_2.get_connections_by_type(ScrewAxisConnection)
+        if connection.behaves_like_a_prismatic_connection
+    ]
     assert len(synchronized_prismatic_connections) == 1
     assert synchronized_prismatic_connections[0].position == pytest.approx(
         3.5, abs=1e-9
@@ -2502,7 +1975,7 @@ def test_apply_state_with_unknown_identifier_raises(rclpy_node):
     unknown_identifier = uuid4()
 
     partially_unknown_state_update = WorldStateUpdate(
-        meta_data=world_synchronizer.meta_data,
+        position=StreamPosition(origin=world_synchronizer.origin),
         ids=[known_identifier, unknown_identifier],
         states=[0.0, 9.9],
     )
@@ -2511,7 +1984,7 @@ def test_apply_state_with_unknown_identifier_raises(rclpy_node):
         world_synchronizer._apply_state(partially_unknown_state_update)
 
     all_unknown_state_update = WorldStateUpdate(
-        meta_data=world_synchronizer.meta_data,
+        position=StreamPosition(origin=world_synchronizer.origin),
         ids=[uuid4(), uuid4()],
         states=[1.0, 2.0],
     )
@@ -2520,30 +1993,6 @@ def test_apply_state_with_unknown_identifier_raises(rclpy_node):
         world_synchronizer._apply_state(all_unknown_state_update)
 
     world_synchronizer.close()
-
-
-def test_close_destroys_acknowledge_publisher_and_subscriber(rclpy_node):
-    """
-    After close(), both acknowledge_publisher and acknowledge_subscriber must be None.
-
-    Failure here means Synchronizer.close() is leaking acknowledge ROS resources.
-    """
-    world = World(name="ack_leak_world")
-    world_synchronizer = WorldSynchronizer(
-        node=rclpy_node, _world=world, synchronous=True
-    )
-
-    assert world_synchronizer.acknowledge_publisher is not None
-    assert world_synchronizer.acknowledge_subscriber is not None
-
-    world_synchronizer.close()
-
-    assert (
-        world_synchronizer.acknowledge_publisher is None
-    ), "acknowledge_publisher must be destroyed by close()"
-    assert (
-        world_synchronizer.acknowledge_subscriber is None
-    ), "acknowledge_subscriber must be destroyed by close()"
 
 
 def test_apply_missed_messages_inside_modify_world_raises(rclpy_node):
@@ -2559,8 +2008,6 @@ def test_apply_missed_messages_inside_modify_world_raises(rclpy_node):
     world_synchronizer_2 = WorldSynchronizer(node=rclpy_node, _world=world_2)
 
     world_synchronizer_2.pause()
-
-    time.sleep(0.2)
 
     with world_1.modify_world():
         new_body = Body(name=PrefixedName("body_for_missed_in_modify"))
@@ -2646,12 +2093,8 @@ def test_apply_state_does_not_deadlock_when_callback_acquires_world_lock(rclpy_n
 
 def test_model_publish_does_not_hold_world_lock(rclpy_node):
     """
-    A model update must be published *after* ``_world_lock`` is released.
-
-    Currently ``on_model_change`` runs inside
-    ``WorldModelUpdateContextManager.__exit__`` while the lock is still held, which lets
-    an inbound apply on the receiving side block the executor and (in synchronous mode)
-    deadlock the ack round-trip.
+    A model update must be published *after* ``_world_lock`` is released, so that the
+    modification it describes is complete by the time it leaves this process.
     """
     w = World()
     ms = WorldSynchronizer(node=rclpy_node, _world=w)
@@ -2702,184 +2145,73 @@ def test_state_publish_does_not_hold_world_lock(rclpy_node):
     ms.close()
 
     assert state_publish_lock_free, "no state update was published"
-    assert all(
-        state_publish_lock_free
-    ), "State update was published while _world_lock was held."
-
-
-def test_bidirectional_synchronous_publish_does_not_stall(rclpy_node):
-    """
-    Two processes that synchronously publish at the same time must not stall.
-
-    With each synchronizer holding its own ``_world_lock`` while waiting for the peer's
-    acknowledgment, and the peer's single-threaded executor blocked trying to acquire
-    that same lock to apply the inbound message, both publishers stall until the ack
-    timeout.
-    """
-    receiver_node = rclpy.create_node("bidir_sync_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="bidir-sync-receiver"
+    assert all(state_publish_lock_free), (
+        "State update was published while _world_lock was held."
     )
-    receiver_thread.start()
-    time.sleep(0.1)
+
+
+def test_state_change_during_a_modification_is_published_after_its_model_change(
+    rclpy_node,
+):
+    """
+    A thread that waits for the world lock while a modification is running describes the
+    world that modification produced, so whatever it announces afterwards must leave
+    this process behind the model change of that modification.
+    """
+    world = create_dummy_world()
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/publication_order_{uuid4().hex}"
+    )
+
+    published_updates: list[WorldUpdate] = []
+    original_publish = synchronizer.publish
+
+    def slowly_publishing_model_updates(update: WorldUpdate):
+        if update.modification_block is not None:
+            # Widen the window in which the announcing thread could overtake this update.
+            time.sleep(0.2)
+        published_updates.append(update)
+        return original_publish(update)
+
+    synchronizer.publish = slowly_publishing_model_updates
+
+    def announce_state_change():
+        # Waiting for the world lock is what puts this thread behind the modification.
+        with world._world_lock:
+            world.state._data[0, 0] = 1.5
+        world.notify_state_change()
 
     try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
+        with world.modify_world():
+            child_body = Body(name=PrefixedName("publication_order_child"))
+            world.add_body(child_body)
+            world.add_connection(
+                Connection6DoF.create_with_dofs(
+                    parent=world.root, child=child_body, world=world
+                )
+            )
+            announcing_thread = threading.Thread(target=announce_state_change)
+            announcing_thread.start()
+            time.sleep(0.1)
 
-        ms1 = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-            wait_for_synchronization_timeout=2.0,
-        )
-        ms2 = WorldSynchronizer(
-            node=receiver_node,
-            _world=w2,
-            synchronous=True,
-            wait_for_synchronization_timeout=2.0,
-        )
-        time.sleep(0.3)  # allow pub/sub discovery
+        announcing_thread.join(timeout=5.0)
+        assert not announcing_thread.is_alive()
 
-        done_1 = threading.Event()
-        done_2 = threading.Event()
-
-        def worker(world, suffix, done_event):
-            with world.modify_world():
-                Handle.create_with_new_body_in_world(name=f"h_{suffix}", world=world)
-            done_event.set()
-
-        start = time.time()
-        t1 = threading.Thread(target=worker, args=(w1, "1", done_1), daemon=True)
-        t2 = threading.Thread(target=worker, args=(w2, "2", done_2), daemon=True)
-        t1.start()
-        t2.start()
-        t1.join(timeout=8.0)
-        t2.join(timeout=8.0)
-        elapsed = time.time() - start
-
-        assert (
-            done_1.is_set() and done_2.is_set()
-        ), "Deadlock: bidirectional synchronous modify_world did not complete."
-        assert elapsed < 1.0, (
-            f"Bidirectional synchronous publish stalled ~{elapsed:.2f}s. Publishing while "
-            "_world_lock is held blocks the peer executor from applying/acknowledging."
-        )
-
-        ms1.close()
-        ms2.close()
+        model_update_positions = [
+            update.position.sequence_number
+            for update in published_updates
+            if update.modification_block is not None
+        ]
+        state_only_update_positions = [
+            update.position.sequence_number
+            for update in published_updates
+            if update.state_update is not None and update.modification_block is None
+        ]
+        assert len(model_update_positions) == 1
+        assert state_only_update_positions
+        assert max(model_update_positions) < min(state_only_update_positions)
     finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
-
-
-def test_concurrent_publishes_do_not_clobber_ack_state(rclpy_node):
-    """
-    Two concurrent synchronous publishes must each wait for their own acknowledgment.
-
-    Today ``publish`` keeps the pending event id / ack set in single shared instance
-    fields, so a second publish overwrites ``_current_publication_event_id`` while the
-    first is still waiting — the first publisher's ack is then ignored and it stalls
-    until timeout. After the fix (publications are serialized per synchronizer) the
-    second publish cannot start until the first has finished, so the first keeps its own
-    event id and is released by its own ack.
-    """
-    receiver_node = rclpy.create_node("clobber_ack_receiver")
-    receiver_executor = SingleThreadedExecutor()
-    receiver_executor.add_node(receiver_node)
-    receiver_thread = threading.Thread(
-        target=receiver_executor.spin, daemon=True, name="clobber-ack-receiver"
-    )
-    receiver_thread.start()
-    time.sleep(0.1)
-
-    try:
-        w1 = create_dummy_world()
-        w2 = create_dummy_world()
-
-        sender = WorldSynchronizer(
-            node=rclpy_node,
-            _world=w1,
-            synchronous=True,
-            wait_for_synchronization_timeout=1.0,
-        )
-        receiver = WorldSynchronizer(node=receiver_node, _world=w2)
-        time.sleep(0.3)
-
-        # Capture (withhold) acknowledgments so the sender keeps waiting.
-        captured_acks = []
-
-        class _CapturingAckPublisher:
-            def publish(self, msg):
-                captured_acks.append(msg)
-
-        real_ack_publisher = receiver.acknowledge_publisher
-        receiver.acknowledge_publisher = _CapturingAckPublisher()
-
-        dof_id = list(w1.state.keys())[0]
-        update_a = WorldUpdate(
-            meta_data=sender.meta_data,
-            state_update=WorldStateUpdate(
-                meta_data=sender.meta_data, ids=[dof_id], states=[0.11]
-            ),
-        )
-        update_b = WorldUpdate(
-            meta_data=sender.meta_data,
-            state_update=WorldStateUpdate(
-                meta_data=sender.meta_data, ids=[dof_id], states=[0.22]
-            ),
-        )
-
-        a_duration = {}
-
-        def publish_a():
-            started = time.time()
-            sender.publish(update_a)
-            a_duration["value"] = time.time() - started
-
-        thread_a = threading.Thread(target=publish_a, daemon=True)
-        thread_a.start()
-
-        # Wait until the receiver has processed A (so A's publisher is now blocking on its ack).
-        assert wait_for_condition(
-            lambda: len(captured_acks) >= 1, timeout=3.0
-        ), "Receiver never acknowledged the first publish"
-
-        # Start a second concurrent publish. With the bug it runs immediately and clobbers the
-        # shared event id; once fixed it serializes behind A and does not start yet. We do NOT wait
-        # for B to be processed (after the fix it cannot be until A completes).
-        thread_b = threading.Thread(
-            target=lambda: sender.publish(update_b), daemon=True
-        )
-        thread_b.start()
-        time.sleep(0.2)  # give the buggy path time to clobber the shared event id
-
-        # Deliver A's acknowledgment. A must be released by *its own* ack regardless of B.
-        real_ack_publisher.publish(captured_acks[0])
-
-        thread_a.join(timeout=3.0)
-        assert "value" in a_duration, "First publisher never returned (hard deadlock)."
-        assert a_duration["value"] < 0.8, (
-            f"First synchronous publish stalled ~{a_duration['value']:.2f}s: a concurrent "
-            "publish clobbered the shared acknowledgment state."
-        )
-
-        # Best-effort cleanup: once A is done, B proceeds and produces its own ack; deliver any
-        # captured acks until B returns. Cleanup failures must not mask the assertion above.
-        wait_for_condition(lambda: len(captured_acks) >= 2, timeout=3.0)
-        for ack in list(captured_acks):
-            real_ack_publisher.publish(ack)
-        thread_b.join(timeout=3.0)
-
-        sender.close()
-        receiver.close()
-    finally:
-        receiver_executor.shutdown()
-        receiver_thread.join(timeout=2.0)
-        receiver_node.destroy_node()
+        synchronizer.close()
 
 
 def test_inbound_message_deserialization_holds_world_lock(rclpy_node):
@@ -2906,7 +2238,6 @@ def test_inbound_message_deserialization_holds_world_lock(rclpy_node):
 
         ms1 = WorldSynchronizer(node=rclpy_node, _world=w1)
         ms2 = WorldSynchronizer(node=receiver_node, _world=w2)
-        time.sleep(0.3)
 
         lock_held_during_deserialization = {}
 
@@ -2991,7 +2322,6 @@ def test_apply_missed_messages_is_atomic_against_concurrent_modify(rclpy_node):
 
     ms1 = WorldSynchronizer(node=rclpy_node, _world=w1)
     ms2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.3)
 
     ms2.pause()
 
@@ -3000,9 +2330,9 @@ def test_apply_missed_messages_is_atomic_against_concurrent_modify(rclpy_node):
         w1.add_body(toctou_body)
         w1.add_connection(FixedConnection(parent=w1.root, child=toctou_body))
 
-    assert wait_for_condition(
-        lambda: len(ms2.missed_messages) >= 1, timeout=3.0
-    ), "paused receiver never buffered the model change"
+    assert wait_for_condition(lambda: len(ms2.missed_messages) >= 1, timeout=3.0), (
+        "paused receiver never buffered the model change"
+    )
     ms2.resume()
 
     lock_held_during_apply = {}
@@ -3029,36 +2359,6 @@ def test_apply_missed_messages_is_atomic_against_concurrent_modify(rclpy_node):
         ms2.close()
 
 
-@pytest.mark.xfail(
-    reason="Fails when two synchronizers share one ROS node/process. "
-    "_snapshot_subscribers discounts every subscription on its own node, so a second world "
-    "synchronized in the same process is wrongly uncounted. Our current assumption is that synchronized"
-    "world runs in its own process/node, so peers are remote subscriptions and are counted correctly."
-    "If we decide that we want to support this, remove this xfail mark"
-)
-def test_snapshot_subscribers_counts_in_process_peer(rclpy_node):
-    """
-    Two worlds synchronized within one process (one node) are genuine peers, yet
-    ``_snapshot_subscribers`` subtracts *all* own-node subscriptions and reports zero,
-    so synchronous publication never waits for the in-process peer.
-    """
-    w1 = create_dummy_world()
-    w2 = create_dummy_world()
-
-    ms1 = WorldSynchronizer(node=rclpy_node, _world=w1)
-    ms2 = WorldSynchronizer(node=rclpy_node, _world=w2)
-    time.sleep(0.3)
-
-    try:
-        assert ms1._snapshot_subscribers() >= 1, (
-            "The in-process peer world's subscription was not counted; _snapshot_subscribers "
-            "must not discount distinct peers that merely share the node."
-        )
-    finally:
-        ms1.close()
-        ms2.close()
-
-
 def test_combined_update_model_and_state_applied_atomically(rclpy_node):
     """
     ``apply_message`` applies the model block and the state update under *separate*
@@ -3076,25 +2376,31 @@ def test_combined_update_model_and_state_applied_atomically(rclpy_node):
     with source_world.modify_world():
         new_body = Body(name=PrefixedName("atomic_body"))
         source_world.add_body(new_body)
-        connection = PrismaticConnection.create_with_dofs(
+        connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
             world=source_world,
             parent=source_world.root,
             child=new_body,
-            axis=Vector3.X(),
         )
         source_world.add_connection(connection)
 
     model_block = source_world.get_world_model_manager().model_modification_blocks[-1]
     new_dof_id = connection.dof.id
 
-    source_meta = MetaData(node_name="atomic_src", process_id=0, world_id=uuid4())
+    source_origin = MessageOrigin(
+        sender=Sender(node_name="atomic_src", process_id=0), model_id=uuid4()
+    )
     combined_update = WorldUpdate(
-        meta_data=source_meta,
+        position=StreamPosition(origin=source_origin),
         modification_block=ModificationBlock(
-            meta_data=source_meta, modifications=model_block
+            position=StreamPosition(origin=source_origin), modifications=model_block
         ),
         state_update=WorldStateUpdate(
-            meta_data=source_meta, ids=[new_dof_id], states=[0.73]
+            position=StreamPosition(origin=source_origin),
+            ids=[new_dof_id],
+            states=[0.73],
         ),
     )
 
@@ -3124,6 +2430,1203 @@ def test_combined_update_model_and_state_applied_atomically(rclpy_node):
         "_world_lock was released between applying the model block and the state update; "
         "a combined WorldUpdate must be applied atomically under a single lock."
     )
+
+
+# %% handing updates to a receiver
+
+
+@dataclass
+class WorldUpdateSender:
+    """
+    A world whose updates are handed to a receiving synchronizer directly.
+
+    Standing in for the publishing process leaves out the ros hop, so what a receiver
+    has seen is decided by the test rather than by delivery timing.
+    """
+
+    world: World
+    """
+    The world whose changes are announced.
+    """
+
+    origin: MessageOrigin = field(init=False)
+    """
+    Identifies the sender, so a receiver does not mistake an update for its own.
+    """
+
+    _sequence_number: int = field(default=0, init=False)
+    """
+    Counts the announcements, so they carry the positions a publication would.
+    """
+
+    def __post_init__(self):
+        """
+        Name the sender after the world it announces, in this process.
+        """
+        self.origin = MessageOrigin(
+            sender=Sender(node_name="world_update_sender", process_id=os.getpid()),
+            model_id=self.world._id,
+        )
+
+    def lose_model_change(self) -> None:
+        """
+        Publish the modification block the world recorded last without handing it over,
+        the way a message is lost on the way to a late joiner.
+        """
+        self._sequence_number += 1
+
+    def announce_model_change(self, receiver: WorldSynchronizer) -> None:
+        """
+        Hand over the modification block the world recorded last.
+
+        :param receiver: The synchronizer that is told about the change.
+        """
+        modifications = self.world.get_world_model_manager().model_modification_blocks[
+            -1
+        ]
+        self._deliver(
+            receiver,
+            WorldUpdate(
+                position=StreamPosition(origin=self.origin),
+                modification_block=ModificationBlock(
+                    position=StreamPosition(origin=self.origin),
+                    modifications=modifications,
+                ),
+            ),
+        )
+
+    def announce_state_change(
+        self, receiver: WorldSynchronizer, positions: dict[uuid.UUID, float]
+    ) -> None:
+        """
+        Hand over the positions of the given degrees of freedom.
+
+        :param receiver: The synchronizer that is told about the change.
+        :param positions: The position of every degree of freedom that moved.
+        """
+        self._deliver(
+            receiver,
+            WorldUpdate(
+                position=StreamPosition(origin=self.origin),
+                state_update=WorldStateUpdate(
+                    position=StreamPosition(origin=self.origin),
+                    ids=list(positions.keys()),
+                    states=list(positions.values()),
+                ),
+            ),
+        )
+
+    def announce_whole_state(self, receiver: WorldSynchronizer) -> None:
+        """
+        Hand over every degree of freedom, as a model modification does.
+
+        :param receiver: The synchronizer that is told about the state.
+        """
+        self.announce_state_change(receiver, self.world.state.to_uuid_position_dict())
+
+    def _deliver(self, receiver: WorldSynchronizer, update: WorldUpdate) -> None:
+        """
+        Serialize the update and give it to the receiver the way ros would.
+        """
+        self._sequence_number += 1
+        update.position = StreamPosition(
+            origin=self.origin, sequence_number=self._sequence_number
+        )
+        receiver.subscription_callback(
+            std_msgs.msg.String(data=json.dumps(to_json(update)))
+        )
+
+
+# %% deferring incoming updates without silencing outgoing ones
+
+
+@dataclass(eq=False)
+class DelayedApplyWorldSynchronizer(WorldSynchronizer):
+    """
+    A synchronizer that applies a single message slowly, so another thread can append to
+    the buffer while a drain is still running.
+    """
+
+    apply_delay: float = 0.3
+    """
+    Seconds spent in every ``apply_message`` before the message is really applied.
+    """
+
+    def apply_message(self, message: WorldUpdate):
+        time.sleep(self.apply_delay)
+        super().apply_message(message)
+
+
+def create_connected_worlds(
+    rclpy_node: Node, name: str
+) -> tuple[World, World, WorldSynchronizer, WorldSynchronizer]:
+    """
+    Build a publishing world and a receiving world that share one prismatic connection.
+
+    The receiver applies inline while it is being set up; the caller switches it to
+    deferring afterwards.
+    """
+    topic_name = unique_topic(name)
+    publisher_world = World(name=f"{name}_publisher")
+    receiver_world = World(name=f"{name}_receiver")
+    publisher_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=publisher_world, topic_name=topic_name
+    )
+    receiver_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=receiver_world, topic_name=topic_name
+    )
+    assert wait_for_condition(
+        lambda: publisher_synchronizer.publisher.get_subscription_count() >= 2
+    ), "the synchronizers never discovered each other"
+
+    with publisher_world.modify_world():
+        parent_body = Body(name=PrefixedName(f"{name}_parent"))
+        child_body = Body(name=PrefixedName(f"{name}_child"))
+        publisher_world.add_body(parent_body)
+        publisher_world.add_body(child_body)
+        publisher_world.add_connection(
+            ScrewAxisConnection.create_with_dofs(
+                screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                    axis=Vector3.X()
+                ),
+                world=publisher_world,
+                parent=parent_body,
+                child=child_body,
+            )
+        )
+    assert wait_for_condition(
+        lambda: receiver_synchronizer.has_applied(
+            position=publisher_synchronizer.latest_published_position
+        )
+    ), "the receiver never caught up with the initial model"
+    return (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    )
+
+
+def publish_position(world: World, position: float) -> None:
+    """
+    Move the prismatic connection of the given world and announce the change.
+    """
+    connection = [
+        connection
+        for connection in world.get_connections_by_type(ScrewAxisConnection)
+        if connection.behaves_like_a_prismatic_connection
+    ][0]
+    world.state[connection.dof.id].position = position
+    world.notify_state_change()
+
+
+def test_deferring_incoming_updates_keeps_outgoing_publishing_alive(rclpy_node):
+    """
+    Deferring is one-directional: a synchronizer that queues incoming updates must still
+    publish its own model and state changes, so an owner of the world does not have to
+    reach around the callbacks to publish.
+    """
+    world_1 = World(name="one_directional_deferring_1")
+    world_2 = World(name="one_directional_deferring_2")
+    synchronizer_1 = WorldSynchronizer(
+        node=rclpy_node, _world=world_1, defer_incoming_updates=True
+    )
+    synchronizer_2 = WorldSynchronizer(node=rclpy_node, _world=world_2)
+
+    try:
+        with world_1.modify_world():
+            parent_body = Body(name=PrefixedName("one_directional_parent"))
+            child_body = Body(name=PrefixedName("one_directional_child"))
+            world_1.add_body(parent_body)
+            world_1.add_body(child_body)
+            world_1.add_connection(
+                ScrewAxisConnection.create_with_dofs(
+                    screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                        axis=Vector3.X()
+                    ),
+                    world=world_1,
+                    parent=parent_body,
+                    child=child_body,
+                )
+            )
+        assert wait_for_condition(
+            lambda: len(world_2.kinematic_structure_entities) == 2
+        ), "the model modification of the deferring synchronizer was not published"
+
+        publish_position(world_1, 1.25)
+        assert wait_for_condition(
+            lambda: (
+                [
+                    connection
+                    for connection in world_2.get_connections_by_type(
+                        ScrewAxisConnection
+                    )
+                    if connection.behaves_like_a_prismatic_connection
+                ][0].position
+                == pytest.approx(1.25, abs=1e-9)
+            )
+        ), "the state change of the deferring synchronizer was not published"
+    finally:
+        synchronizer_1.close()
+        synchronizer_2.close()
+
+
+def test_state_updates_are_applied_up_to_the_next_model_modification(rclpy_node):
+    """
+    Draining stops at the first buffered model modification, so state that was published
+    before it can be consumed while the modification itself keeps waiting in order.
+    """
+    publisher_world = World(name="partial_drain_publisher")
+    receiver_world = World(name="partial_drain_receiver")
+    sender = WorldUpdateSender(world=publisher_world)
+    receiver_synchronizer = WorldSynchronizer(
+        node=rclpy_node,
+        _world=receiver_world,
+        topic_name=unique_topic("partial_drain"),
+    )
+
+    try:
+        with publisher_world.modify_world():
+            parent_body = Body(name=PrefixedName("partial_drain_parent"))
+            child_body = Body(name=PrefixedName("partial_drain_child"))
+            publisher_world.add_body(parent_body)
+            publisher_world.add_body(child_body)
+            connection = ScrewAxisConnection.create_with_dofs(
+                screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                    axis=Vector3.X()
+                ),
+                world=publisher_world,
+                parent=parent_body,
+                child=child_body,
+            )
+            publisher_world.add_connection(connection)
+        # Building the receiver from the block of the publisher leaves both worlds with the
+        # same entity ids, which is what makes the ids of the state updates resolvable.
+        sender.announce_model_change(receiver_synchronizer)
+
+        receiver_synchronizer.defer_incoming_updates = True
+        sender.announce_state_change(receiver_synchronizer, {connection.dof.id: 1.5})
+        # A model modification republishes the full state after its model block, so the
+        # modification contributes a state message of its own.
+        with publisher_world.modify_world():
+            late_body = Body(name=PrefixedName("partial_drain_late_body"))
+            publisher_world.add_body(late_body)
+            publisher_world.add_connection(
+                FixedConnection(parent=publisher_world.root, child=late_body)
+            )
+        sender.announce_model_change(receiver_synchronizer)
+        sender.announce_whole_state(receiver_synchronizer)
+        sender.announce_state_change(receiver_synchronizer, {connection.dof.id: 2.5})
+
+        assert len(receiver_synchronizer.missed_messages) == 4, (
+            "expected a state, a model, the model's state republish and a second state "
+            "message to be buffered"
+        )
+
+        receiver_synchronizer.apply_missed_state_updates()
+
+        assert [
+            connection
+            for connection in receiver_world.get_connections_by_type(
+                ScrewAxisConnection
+            )
+            if connection.behaves_like_a_prismatic_connection
+        ][0].position == pytest.approx(1.5, abs=1e-9)
+        assert len(receiver_world.kinematic_structure_entities) == 2
+        assert len(receiver_synchronizer.missed_messages) == 3
+        assert receiver_synchronizer.has_buffered_model_modification
+
+        receiver_synchronizer.apply_missed_messages()
+
+        assert len(receiver_world.kinematic_structure_entities) == 3
+        assert [
+            connection
+            for connection in receiver_world.get_connections_by_type(
+                ScrewAxisConnection
+            )
+            if connection.behaves_like_a_prismatic_connection
+        ][0].position == pytest.approx(2.5, abs=1e-9)
+        assert not receiver_synchronizer.has_buffered_model_modification
+        assert receiver_synchronizer.missed_messages == []
+    finally:
+        receiver_synchronizer.close()
+
+
+def test_a_model_modification_republishes_the_whole_state(rclpy_node):
+    """
+    A receiver rebuilding itself from a model modification has no snapshot to fill the
+    gaps with, so the state that comes with the modification carries every degree of
+    freedom rather than only the ones that moved since the last message.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "model_change_republish")
+    receiver_synchronizer.defer_incoming_updates = True
+
+    try:
+        publish_position(publisher_world, 1.5)
+        # A fixed connection carries no degree of freedom, so nothing about the state
+        # changed and only the republish can account for the state of this message.
+        with publisher_world.modify_world():
+            late_body = Body(name=PrefixedName("model_change_republish_late_body"))
+            publisher_world.add_body(late_body)
+            publisher_world.add_connection(
+                FixedConnection(parent=publisher_world.root, child=late_body)
+            )
+        assert wait_for_condition(
+            lambda: len(receiver_synchronizer.missed_messages) == 2
+        ), "expected a state and a model with its whole state to be buffered"
+
+        republished_state = (
+            receiver_synchronizer.missed_messages[-1]
+            .to_message(world=receiver_world)
+            .state_update
+        )
+
+        assert republished_state is not None
+        assert (
+            dict(zip(republished_state.ids, republished_state.states))
+            == publisher_world.state.to_uuid_position_dict()
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_draining_state_updates_leaves_nothing_behind_without_model_modifications(
+    rclpy_node,
+):
+    """
+    Without a buffered model modification the drain consumes the whole buffer, so a
+    caller draining every cycle never accumulates a backlog.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "full_state_drain")
+    receiver_synchronizer.defer_incoming_updates = True
+
+    try:
+        publish_position(publisher_world, 0.5)
+        publish_position(publisher_world, 1.5)
+        assert wait_for_condition(
+            lambda: len(receiver_synchronizer.missed_messages) == 2
+        )
+
+        receiver_synchronizer.apply_missed_state_updates()
+
+        assert receiver_synchronizer.missed_messages == []
+        assert [
+            connection
+            for connection in receiver_world.get_connections_by_type(
+                ScrewAxisConnection
+            )
+            if connection.behaves_like_a_prismatic_connection
+        ][0].position == pytest.approx(1.5, abs=1e-9)
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_deferred_model_reload_is_only_applied_on_demand(
+    rclpy_node, in_memory_session_maker
+):
+    """
+    A reload replaces the whole world, so a process controlling that world has to be
+    able to postpone it instead of having it applied on the receiving thread.
+    """
+    publisher_world = create_dummy_world()
+    receiver_world = World()
+    publisher_synchronizer = ModelReloadSynchronizer(
+        node=rclpy_node, _world=publisher_world, session=in_memory_session_maker()
+    )
+    receiver_synchronizer = ModelReloadSynchronizer(
+        node=rclpy_node,
+        _world=receiver_world,
+        session=in_memory_session_maker(),
+        defer_incoming_reloads=True,
+    )
+
+    try:
+        publisher_synchronizer.publish_reload_model()
+        assert wait_for_condition(lambda: receiver_synchronizer.has_pending_reload)
+        assert len(receiver_world.kinematic_structure_entities) == 0
+
+        receiver_synchronizer.apply_pending_reload()
+
+        assert len(receiver_world.kinematic_structure_entities) == 2
+        assert not receiver_synchronizer.has_pending_reload
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_message_arriving_during_a_drain_stays_buffered(rclpy_node):
+    """
+    The buffer is appended to on the subscription thread while its owner drains it, so
+    the drain must remove exactly the messages it applied and keep the rest.
+    """
+    world = World(name="drain_race")
+    synchronizer = DelayedApplyWorldSynchronizer(
+        node=rclpy_node,
+        _world=world,
+        defer_incoming_updates=True,
+        topic_name=f"/drain_race_{uuid4().hex}",
+    )
+    try:
+        empty_state_update = WorldStateUpdate(
+            position=StreamPosition(origin=synchronizer.origin), ids=[], states=[]
+        )
+        synchronizer.missed_messages.append(
+            WorldUpdate(
+                position=StreamPosition(origin=synchronizer.origin),
+                state_update=empty_state_update,
+            )
+        )
+        drain = threading.Thread(
+            target=synchronizer.apply_missed_messages, name="drain-race"
+        )
+        drain.start()
+        time.sleep(0.1)
+        late_message = WorldUpdate(
+            position=StreamPosition(origin=synchronizer.origin),
+            state_update=empty_state_update,
+        )
+        synchronizer._subscription_callback(late_message)
+        drain.join(timeout=5.0)
+
+        assert not drain.is_alive()
+        assert synchronizer.missed_messages == [late_message]
+    finally:
+        synchronizer.close()
+
+
+# %% positions in the stream of a publisher
+
+
+def test_every_publication_advances_the_stream_position(rclpy_node):
+    """
+    Positions count the messages one synchronizer sent, so a reader of the stream can
+    tell how much of it it has seen.
+    """
+    world = World(name="stream_position")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/stream_position_{uuid4().hex}"
+    )
+    try:
+        assert synchronizer.published_sequence_number == 0
+
+        for expected_position in (1, 2, 3):
+            synchronizer.publish(
+                WorldUpdate(
+                    position=StreamPosition(origin=synchronizer.origin),
+                    state_update=WorldStateUpdate(
+                        position=StreamPosition(origin=synchronizer.origin),
+                        ids=[],
+                        states=[],
+                    ),
+                )
+            )
+            assert synchronizer.published_sequence_number == expected_position
+            assert (
+                synchronizer.latest_published_position.sequence_number
+                == expected_position
+            )
+            assert synchronizer.latest_published_position.origin == (
+                synchronizer.origin
+            )
+    finally:
+        synchronizer.close()
+
+
+def test_applying_an_update_records_the_position_of_its_publisher(rclpy_node):
+    """
+    Catching up is tracked per publisher, because positions of different publishers say
+    nothing about each other.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "applied_position")
+    try:
+        publish_position(publisher_world, 0.75)
+        position = publisher_synchronizer.latest_published_position
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(position=position)
+        ), "the receiver never caught up with the published position"
+        assert receiver_synchronizer.has_applied(
+            position=StreamPosition(
+                origin=position.origin, sequence_number=position.sequence_number - 1
+            )
+        )
+        assert not receiver_synchronizer.has_applied(
+            position=StreamPosition(
+                origin=position.origin, sequence_number=position.sequence_number + 1
+            )
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_a_publisher_that_was_never_heard_from_is_at_the_start_of_its_stream(
+    rclpy_node,
+):
+    """
+    Nothing of an unknown publisher was applied, so its first message is still awaited.
+    """
+    world = World(name="unknown_publisher")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/unknown_publisher_{uuid4().hex}"
+    )
+    stranger = MessageOrigin(sender=Sender(node_name="stranger", process_id=1))
+    try:
+        assert synchronizer.has_applied(
+            position=StreamPosition(origin=stranger, sequence_number=0)
+        )
+        assert not synchronizer.has_applied(
+            position=StreamPosition(origin=stranger, sequence_number=1)
+        )
+    finally:
+        synchronizer.close()
+
+
+def test_a_buffered_update_does_not_count_as_caught_up_with(rclpy_node):
+    """
+    A deferred update has not reached the world yet, so whoever waits for it must keep
+    waiting until it is applied.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "buffered_position")
+    receiver_synchronizer.defer_incoming_updates = True
+    try:
+        publish_position(publisher_world, 0.5)
+        position = publisher_synchronizer.latest_published_position
+        assert wait_for_condition(
+            lambda: len(receiver_synchronizer.missed_messages) == 1
+        ), "the update was never received"
+
+        assert not receiver_synchronizer.has_applied(position=position)
+
+        receiver_synchronizer.apply_missed_messages()
+
+        assert receiver_synchronizer.has_applied(position=position)
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_the_synchronizer_of_a_world_is_found_through_the_world(rclpy_node):
+    """
+    A client that was handed a world, but not the synchronizer publishing its changes,
+    still has to name the stream its positions belong to.
+    """
+    world = World(name="synchronizer_lookup")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/synchronizer_lookup_{uuid4().hex}"
+    )
+    try:
+        assert WorldSynchronizer.of_world(world) is synchronizer
+    finally:
+        synchronizer.close()
+
+
+def test_a_world_that_publishes_nowhere_has_no_synchronizer():
+    """
+    Referring to the stream of a world that has none is a mistake worth naming.
+    """
+    world = World(name="no_synchronizer")
+
+    with pytest.raises(WorldHasNoSynchronizerError):
+        WorldSynchronizer.of_world(world)
+
+
+def test_several_synchronizers_leave_the_stream_of_a_world_undecided(rclpy_node):
+    """
+    Positions name one stream, so a world publishing through several synchronizers
+    cannot answer which one is meant.
+    """
+    world = World(name="ambiguous_synchronizer")
+    first = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/ambiguous_a_{uuid4().hex}"
+    )
+    second = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=f"/ambiguous_b_{uuid4().hex}"
+    )
+    try:
+        with pytest.raises(WorldHasMultipleSynchronizersError):
+            WorldSynchronizer.of_world(world)
+    finally:
+        first.close()
+        second.close()
+
+
+def _make_simple_world_with_root(name: str) -> World:
+    """
+    Create a minimal world with one root body, like an STL parse result.
+    """
+    w = World(name=name)
+    root_id = uuid.UUID(hashlib.sha1(name.encode()).hexdigest()[:32])
+    root = Body(name=PrefixedName(name), id=root_id)
+    with w.modify_world():
+        w.add_body(root)
+    return w
+
+
+def _merge_world_with_connection(world: World, other: World, parent: Body) -> Body:
+    """
+    Merge *other* into *world* with a FixedConnection from *parent* to *other.root*,
+    mirroring the demo's ``merge_world`` + ``FixedConnection`` pattern.
+
+    :return: the root body of the merged world in *world*, so the caller can use it as
+        the parent of the next merge.
+    """
+    other_root_name = other.root.name.name
+    with world.modify_world():
+        world.merge_world(
+            other,
+            FixedConnection(parent=parent, child=other.root),
+        )
+    return world.get_kinematic_structure_entity_by_name(other_root_name)
+
+
+def test_an_update_referencing_an_entity_this_world_never_received_says_so(rclpy_node):
+    """
+    Mirror the ``feature/cable-designator`` demo, which merges its objects into the
+    world in successive blocks, each of them referencing the body the block before it
+    created.
+
+    A world that never got one of those blocks cannot apply the ones that build on it.
+    The update says which publisher it came from and what it was about, instead of
+    leaving a bare id behind.
+    """
+    sender_world = World(name="unknown_entity_sender")
+    receiver_world = World(name="unknown_entity_receiver")
+    sender = WorldUpdateSender(world=sender_world)
+    receiver_synchronizer = WorldSynchronizer(
+        node=rclpy_node,
+        _world=receiver_world,
+        topic_name=unique_topic("unknown_entity"),
+    )
+
+    try:
+        sender_root = Body(name=PrefixedName("robot_root"))
+        with sender_world.modify_world():
+            sender_world.add_body(sender_root)
+        sender.announce_model_change(receiver_synchronizer)
+
+        post_root = _merge_world_with_connection(
+            sender_world, _make_simple_world_with_root("post"), sender_root
+        )
+        sender.lose_model_change()
+        _merge_world_with_connection(
+            sender_world, _make_simple_world_with_root("hanger"), post_root
+        )
+
+        sender.announce_model_change(receiver_synchronizer)
+
+        unknown_entity = receiver_synchronizer.divergence_from(
+            publisher=sender.origin
+        ).raised_from
+        assert isinstance(unknown_entity, WorldUpdateReferencesUnknownEntityError)
+        assert unknown_entity.sender == sender.origin.sender
+        assert unknown_entity.entity_id == post_root.id
+        assert unknown_entity.entity_name == post_root.name
+        assert receiver_world.kinematic_structure_entities == [sender_root]
+    finally:
+        receiver_synchronizer.close()
+
+
+def test_all_blocks_received_when_subscribed_before_publishing(rclpy_node):
+    """
+    The same multi-block ``merge_world`` pattern as
+    :func:`test_a_receiver_that_missed_a_block_catches_up_with_the_sender`, with the
+    receiver subscribed before anything is published, so every block reaches it over
+    ros.
+    """
+    topic_name = unique_topic("on_time_join")
+    sender = World(name="on_time_join_sender")
+    receiver = World(name="on_time_join_receiver")
+    sender_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=sender, topic_name=topic_name
+    )
+    receiver_synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=receiver, topic_name=topic_name
+    )
+
+    try:
+        assert wait_for_condition(
+            lambda: sender_synchronizer.publisher.get_subscription_count() >= 2
+        ), "the synchronizers never discovered each other"
+
+        sender_root = Body(name=PrefixedName("robot_root"))
+        with sender.modify_world():
+            sender.add_body(sender_root)
+        assert wait_for_sync_kse_and_return_ids(sender, receiver) == (
+            {sender_root.id},
+            {sender_root.id},
+        ), "the root body did not arrive"
+
+        post_root = _merge_world_with_connection(
+            sender, _make_simple_world_with_root("post"), sender_root
+        )
+        sender_ids, receiver_ids = wait_for_sync_kse_and_return_ids(sender, receiver)
+        assert sender_ids == receiver_ids, "the post block did not arrive"
+
+        _merge_world_with_connection(
+            sender, _make_simple_world_with_root("hanger"), post_root
+        )
+        sender_ids, receiver_ids = wait_for_sync_kse_and_return_ids(sender, receiver)
+        assert sender_ids == receiver_ids, "the hanger block did not arrive"
+    finally:
+        sender_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_a_split_part_and_its_rollback_reach_a_synchronized_world(rclpy_node):
+    sender = World(name="sender")
+    receiver = World(name="receiver")
+    receiver_synchronizer = WorldSynchronizer(node=rclpy_node, _world=receiver)
+    sender_synchronizer = WorldSynchronizer(node=rclpy_node, _world=sender)
+    try:
+        assert wait_for_condition(
+            lambda: sender_synchronizer.publisher.get_subscription_count() >= 2
+        ), "the synchronizers never discovered each other"
+        annotation = annotated_mug(sender)
+        whole_faces = len(mug().faces)
+
+        def received_faces(shapes: str) -> int:
+            root = receiver.get_kinematic_structure_entity_by_id(annotation.root.id)
+            return len(getattr(root, shapes).combined_mesh.faces)
+
+        assert wait_for_condition(lambda: len(receiver.bodies) == 1)
+        assert received_faces("collision") == whole_faces
+
+        split_handle(annotation)
+
+        assert wait_for_condition(lambda: len(receiver.bodies) == 2)
+        root = receiver.get_kinematic_structure_entity_by_id(annotation.root.id)
+        assert root.collision.reference_frame is root
+        assert received_faces("collision") == len(
+            annotation.root.collision.combined_mesh.faces
+        )
+        assert received_faces("visual") == len(
+            annotation.root.visual.combined_mesh.faces
+        )
+        assert root.collision.combined_mesh.bounds[1][0] == pytest.approx(
+            BODY_OUTER_RADIUS
+        )
+
+        sender.rollback_modification_blocks()
+
+        assert wait_for_condition(lambda: len(receiver.bodies) == 1)
+        assert wait_for_condition(lambda: received_faces("collision") == whole_faces), (
+            "the receiver kept the cut shape after the rollback"
+        )
+        assert received_faces("visual") == whole_faces
+    finally:
+        sender_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+# %% updates a receiver could not keep up with
+
+
+def add_prismatic_connection(world: World, name: str) -> ScrewAxisConnection:
+    """
+    :param world: The world the connection is added to.
+    :param name: Names the body the connection moves.
+    :return: A new prismatic connection moving a new body of `world` along its root.
+    """
+    with world.modify_world():
+        child_body = Body(name=PrefixedName(name))
+        world.add_body(child_body)
+        connection = ScrewAxisConnection.create_with_dofs(
+            screw_axis=ScrewAxisConnection.create_prismatic_screw_axis(
+                axis=Vector3.X()
+            ),
+            world=world,
+            parent=world.root,
+            child=child_body,
+        )
+        world.add_connection(connection)
+    return connection
+
+
+def move_connection(
+    world: World, connection: ScrewAxisConnection, position: float
+) -> None:
+    """
+    Move `connection` of `world` and announce the change.
+    """
+    world.state[connection.dof.id].position = position
+    world.notify_state_change()
+
+
+def test_updates_published_while_a_receiver_is_busy_are_not_lost(rclpy_node) -> None:
+    """
+    Only what changed is published, so an update that is lost while the receiver is busy
+    applying another one leaves a degree of freedom that does not move again stale for
+    good.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "busy_receiver")
+    try:
+        moving = [
+            connection
+            for connection in publisher_world.get_connections_by_type(
+                ScrewAxisConnection
+            )
+            if connection.behaves_like_a_prismatic_connection
+        ][0]
+        moved_once = add_prismatic_connection(publisher_world, "busy_receiver_once")
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the receiver never caught up with the second connection"
+
+        with receiver_world._world_lock:
+            move_connection(publisher_world, moving, 0.1)
+            move_connection(publisher_world, moved_once, 0.5)
+            for step in range(100):
+                move_connection(publisher_world, moving, 0.2 + 0.001 * step)
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the receiver never caught up with the burst"
+        assert receiver_world.state[moved_once.dof.id].position == pytest.approx(
+            publisher_world.state[moved_once.dof.id].position
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+@dataclass
+class LoggerRecordingWarnings:
+    """
+    Stands in for the logger of a ros node, recording every warning it is given.
+    """
+
+    warnings: list[str] = field(default_factory=list)
+    """
+    Every warning given, in order.
+    """
+
+    def warning(self, message: str, **kwargs) -> None:
+        self.warnings.append(message)
+
+
+@dataclass
+class ReceivingSynchronizer:
+    """
+    A synchronizer of an empty world, on a topic nobody else publishes on, and the
+    warnings its node gives.
+    """
+
+    synchronizer: WorldSynchronizer
+    """
+    Receives the updates.
+    """
+
+    logger: LoggerRecordingWarnings
+    """
+    Records the warnings of the node of :attr:`synchronizer`.
+    """
+
+    def receive(self, *, publisher: MessageOrigin, sequence_number: int) -> None:
+        """
+        Hand the synchronizer an update of `publisher` at `sequence_number` in its
+        stream that changes nothing.
+        """
+        update = WorldUpdate(
+            position=StreamPosition(origin=publisher, sequence_number=sequence_number),
+            state_update=WorldStateUpdate(
+                position=StreamPosition(origin=publisher), ids=[], states=[]
+            ),
+        )
+        self.synchronizer.subscription_callback(
+            std_msgs.msg.String(data=json.dumps(to_json(update)))
+        )
+
+
+@pytest.fixture()
+def receiving(rclpy_node, monkeypatch) -> ReceivingSynchronizer:
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node,
+        _world=World(name="receiving"),
+        topic_name=unique_topic("receiving"),
+    )
+    logger = LoggerRecordingWarnings()
+    monkeypatch.setattr(rclpy_node, "get_logger", lambda: logger)
+    yield ReceivingSynchronizer(synchronizer=synchronizer, logger=logger)
+    synchronizer.close()
+
+
+def test_a_receiver_that_lost_updates_warns_about_it(
+    receiving: ReceivingSynchronizer,
+) -> None:
+    """
+    Its world may differ from the publisher's in what the lost updates carried.
+    """
+    publisher = MessageOrigin(sender=Sender(node_name="publisher", process_id=1))
+    receiving.receive(publisher=publisher, sequence_number=1)
+    receiving.receive(publisher=publisher, sequence_number=4)
+
+    assert len(receiving.logger.warnings) == 1
+
+
+def test_updates_received_in_sequence_are_not_lost(
+    receiving: ReceivingSynchronizer,
+) -> None:
+    """
+    Updates of a publisher that follow each other give no warning about lost updates.
+    """
+    publisher = MessageOrigin(sender=Sender(node_name="publisher", process_id=1))
+    receiving.receive(publisher=publisher, sequence_number=1)
+    receiving.receive(publisher=publisher, sequence_number=2)
+
+    assert receiving.logger.warnings == []
+
+
+def test_a_publisher_heard_from_for_the_first_time_has_lost_nothing(
+    receiving: ReceivingSynchronizer,
+) -> None:
+    """
+    A receiver that joins late starts somewhere in the middle of the stream, having
+    fetched what was published before.
+    """
+    receiving.receive(
+        publisher=MessageOrigin(sender=Sender(node_name="publisher", process_id=1)),
+        sequence_number=7,
+    )
+
+    assert receiving.logger.warnings == []
+
+
+# %% state written inside a modification
+
+
+def add_placed_body(world: World, body: Body) -> None:
+    """
+    Attach ``body`` to the root of ``world`` by a 6-DoF connection and move it away from
+    the root's origin, both within one modification.
+    """
+    root = world.root
+    with world.modify_world():
+        world.add_connection(
+            Connection6DoF.create_with_dofs(world=world, parent=root, child=body)
+        )
+        body.parent_connection.origin = HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=0.95, z=1.04, reference_frame=root
+        )
+
+
+@dataclass(eq=False, kw_only=True)
+class BodyTransformRecorder(StateChangeCallback):
+    """
+    Records where a body is each time its world announces a state change, as any
+    observer of that world would see it.
+    """
+
+    body_id: uuid.UUID
+    """
+    The body whose global transform is recorded once it is part of the world.
+    """
+
+    recorded_transforms: list[np.ndarray] = field(default_factory=list, init=False)
+    """
+    The global transform of the body at every announced state change it was part of.
+    """
+
+    def on_state_change(self, **kwargs) -> None:
+        bodies = [body for body in self._world.bodies if body.id == self.body_id]
+        if not bodies:
+            return
+        self.recorded_transforms.append(bodies[0].global_transform.to_np())
+
+
+def test_a_body_placed_inside_its_modification_reaches_another_world_at_that_place(
+    rclpy_node,
+):
+    """
+    A movable body added and placed within one modification reaches a synchronized world
+    at that place, with no position arriving before the degrees of freedom it sets.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "placed_inside_modification")
+    try:
+        placed_body = Body(name=PrefixedName("placed_inside_modification_body"))
+        add_placed_body(publisher_world, placed_body)
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the receiver never applied the modification"
+        received_body = receiver_world.get_kinematic_structure_entity_by_id(
+            placed_body.id
+        )
+        np.testing.assert_array_almost_equal(
+            received_body.global_transform.to_np(),
+            placed_body.global_transform.to_np(),
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_a_modification_leaves_as_one_update_with_the_state_written_in_it(rclpy_node):
+    """
+    A modification is published as a single update carrying its model change together
+    with the whole state, including the positions written inside the modification.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "one_update_per_modification")
+    receiver_synchronizer.defer_incoming_updates = True
+    try:
+        sequence_number_before = publisher_synchronizer.published_sequence_number
+        add_placed_body(
+            publisher_world, Body(name=PrefixedName("one_update_per_modification_body"))
+        )
+
+        assert (
+            publisher_synchronizer.published_sequence_number
+            == sequence_number_before + 1
+        )
+        assert wait_for_condition(
+            lambda: len(receiver_synchronizer.missed_messages) == 1
+        ), "the update of the modification never arrived"
+        update = receiver_synchronizer.missed_messages[0].to_message(
+            world=receiver_world
+        )
+        assert update.modification_block is not None
+        assert (
+            dict(zip(update.state_update.ids, update.state_update.states))
+            == publisher_world.state.to_uuid_position_dict()
+        )
+    finally:
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+def test_a_receiving_world_never_shows_a_new_body_away_from_its_place(rclpy_node):
+    """
+    Every state change a receiving world announces while taking in a body that was added
+    and placed in one modification already shows the body at its place.
+    """
+    (
+        publisher_world,
+        receiver_world,
+        publisher_synchronizer,
+        receiver_synchronizer,
+    ) = create_connected_worlds(rclpy_node, "never_away_from_its_place")
+    placed_body = Body(name=PrefixedName("never_away_from_its_place_body"))
+    recorder = BodyTransformRecorder(_world=receiver_world, body_id=placed_body.id)
+    try:
+        add_placed_body(publisher_world, placed_body)
+
+        assert wait_for_condition(
+            lambda: receiver_synchronizer.has_applied(
+                position=publisher_synchronizer.latest_published_position
+            )
+        ), "the receiver never applied the modification"
+        assert recorder.recorded_transforms, "the receiver never announced the body"
+        for recorded_transform in recorder.recorded_transforms:
+            np.testing.assert_array_almost_equal(
+                recorded_transform, placed_body.global_transform.to_np()
+            )
+    finally:
+        recorder.stop()
+        publisher_synchronizer.close()
+        receiver_synchronizer.close()
+
+
+# %% writing received positions
+
+
+def test_received_positions_land_on_the_degrees_of_freedom_they_name(rclpy_node):
+    """
+    Positions received while another thread rearranges the state of the world are
+    written to the degrees of freedom they name, wherever those sit once it is done.
+    """
+    world = World(name="rearranged_state")
+    with world.modify_world():
+        world.add_body(Body(name=PrefixedName("rearranged_state_root")))
+    removed_connection = add_prismatic_connection(world, "rearranged_state_removed")
+    kept_connection = add_prismatic_connection(world, "rearranged_state_kept")
+    synchronizer = WorldSynchronizer(
+        node=rclpy_node, _world=world, topic_name=unique_topic("rearranged_state")
+    )
+    received_positions = WorldStateUpdate(
+        position=StreamPosition(origin=synchronizer.origin),
+        ids=[kept_connection.dof.id],
+        states=[0.7],
+    )
+    checked = threading.Event()
+    original_check = synchronizer._check_state_update
+
+    def check_and_wait_for_the_rearranging_thread(**kwargs) -> None:
+        """
+        Check the received positions, then hold still long enough for the state to be
+        rearranged before they are written.
+        """
+        original_check(**kwargs)
+        checked.set()
+        # give the rearranging thread the time to take the world lock
+        time.sleep(0.3)
+
+    synchronizer._check_state_update = check_and_wait_for_the_rearranging_thread
+
+    def rearrange_the_state() -> None:
+        """
+        Remove the degree of freedom in front of the received one once the positions
+        were checked, which moves the received one to another column.
+        """
+        checked.wait(timeout=5.0)
+        with world._world_lock:
+            # give the writing thread the time to reach the world lock
+            time.sleep(0.3)
+            with world.modify_world():
+                world.remove_kinematic_structure_entity(removed_connection.child)
+
+    rearranging_thread = threading.Thread(target=rearrange_the_state)
+    try:
+        rearranging_thread.start()
+        synchronizer._apply_state(received_positions)
+        rearranging_thread.join(timeout=5.0)
+
+        assert not rearranging_thread.is_alive()
+        assert world.state[kept_connection.dof.id].position == pytest.approx(0.7)
+    finally:
+        synchronizer.close()
 
 
 if __name__ == "__main__":

@@ -14,11 +14,11 @@ kernelspec:
 # Underspecified Queries and Generative Backends
 
 A match built with {py:func}`~krrood.entity_query_language.factories.an` is **selective by
-default**: `an(Type)(...).from_(domain)` selects from the given domain, and a domain-less
+default**: `an(Type)(...).from_(domain=...)` selects from the given domain, and a domain-less
 `an(Type)` selects from the SymbolGraph (for `Symbol` types). To instead **construct new
 instances** from an
 underspecified match, evaluate it with an explicit *generative backend* — either
-{py:class}`~krrood.entity_query_language.backends.ProbabilisticBackend` (samples a probabilistic
+{py:class}`~krrood.parametrization.probabilistic_backend.ProbabilisticBackend` (samples a probabilistic
 model) or {py:class}`~krrood.entity_query_language.backends.EntityQueryLanguageGenerativeBackend`
 (deterministically enumerates discrete domains and constructs an instance per combination).
 
@@ -28,7 +28,7 @@ This page explains:
 2. What each type of field specification means.
 3. The crucial difference between specifying something in the **factory kwargs** versus in a
    **`.where()` condition**.
-4. How to run the query with the {py:class}`~krrood.entity_query_language.backends.ProbabilisticBackend`.
+4. How to run the query with the {py:class}`~krrood.parametrization.probabilistic_backend.ProbabilisticBackend`.
 
 ---
 
@@ -44,9 +44,9 @@ query = a(KRROODPosition)(x=..., y=..., z=...)
 ```
 
 The returned object is a {py:class}`~krrood.entity_query_language.query.match.Match` and supports
-`.where()` and nesting patterns. Its subject variable is available immediately as
-`query.variable`, so you can reference it in `.where()` conditions without a separate
-`.resolve()` call. Use `the(MyClass)` instead of `an(MyClass)` when exactly one solution is
+`.where()` and nesting patterns. It reads like an instance of the matched class, so
+`query.x` is that attribute symbolically and can be referenced in `.where()` conditions
+without a separate `.resolve()` call. Use `the(MyClass)` instead of `an(MyClass)` when exactly one solution is
 expected.
 
 ---
@@ -55,7 +55,7 @@ expected.
 
 Every keyword argument passed to the factory call carries a distinct meaning for a *generative*
 backend. The semantics below describe the
-{py:class}`~krrood.entity_query_language.backends.ProbabilisticBackend` (conditioning, truncation,
+{py:class}`~krrood.parametrization.probabilistic_backend.ProbabilisticBackend` (conditioning, truncation,
 sampling).
 
 ```{note}
@@ -79,7 +79,7 @@ restriction is applied.  Use `...` whenever you genuinely have no prior knowledg
 
 ```{important}
 `...` can only be used on fields whose Python type appears in
-{py:data}`random_events.variable.compatible_types` — currently `int`, `float`, `bool`, and
+{py:data}`krrood.random_events.variable.compatible_types` — currently `int`, `float`, `bool`, and
 `enum.Enum` subclasses.  For structured/nested fields, nest another `an(...)` call
 instead of using `...`.
 ```
@@ -96,7 +96,7 @@ operation — you know the exact value of the field and you want the rest of the
 to be consistent with it.
 
 ```{note}
-This is fundamentally different from a `.where(query.variable.x == 0.5)` filter (see below).
+This is fundamentally different from a `.where(query.x == 0.5)` filter (see below).
 A kwargs literal conditions the *model* first; a `.where` condition filters the *samples*
 after the model has already been conditioned.
 ```
@@ -144,7 +144,7 @@ query = a(KRROODPose)(
     position=a(KRROODPosition)(x=..., y=..., z=...),
     orientation=KRROODOrientation(x=0.0, y=0.0, z=0.0, w=1.0),  # ← kwargs: condition the model
 )
-query.where(query.variable.position.x > 0.5)   # ← .where(): truncate the conditioned distribution
+query.where(query.position.x > 0.5)   # ← .where(): truncate the conditioned distribution
 ```
 
 Here `orientation` is fixed via kwargs (Bayesian conditioning), while `x > 0.5` is a
@@ -170,7 +170,7 @@ Once the query is built, pass it to a backend to obtain instances:
 
 from dataclasses import dataclass
 from krrood.entity_query_language.factories import an, variable
-from krrood.entity_query_language.backends import ProbabilisticBackend
+from krrood.parametrization.probabilistic_backend import ProbabilisticBackend
 
 @dataclass
 class Position:
@@ -214,7 +214,7 @@ query = a(Pose)(
     position=a(Position)(x=..., y=..., z=...),
     orientation=Orientation(x=0.0, y=0.0, z=0.0, w=1.0),
 )
-query.where(query.variable.position.x > 0.5)
+query.where(query.position.x > 0.5)
 
 poses = list(query.evaluate(backend=ProbabilisticBackend(number_of_samples=10)))
 assert all(p.position.x > 0.5 for p in poses)
@@ -260,17 +260,17 @@ usually want a **learned** model that captures correlations between fields — f
 *Joint Probability Tree* (JPT) trained on recorded execution data.
 
 You can inject a pre-trained
-{py:class}`~probabilistic_model.probabilistic_circuit.rx.probabilistic_circuit.ProbabilisticCircuit`
+{py:class}`~krrood.probabilistic_models.probabilistic_circuit.rx.probabilistic_circuit.ProbabilisticCircuit`
 via a {py:class}`~krrood.parametrization.model_registries.DictRegistry`, which maps each target
 class to its own model:
 
 ```python
 import json
 from krrood.adapters.json_serializer import from_json
-from krrood.entity_query_language.backends import ProbabilisticBackend
+from krrood.parametrization.probabilistic_backend import ProbabilisticBackend
 from krrood.entity_query_language.factories import an
 from krrood.parametrization.model_registries import DictRegistry
-from probabilistic_model.probabilistic_circuit.rx.probabilistic_circuit import ProbabilisticCircuit
+from krrood.probabilistic_models.probabilistic_circuit.rx.probabilistic_circuit import ProbabilisticCircuit
 
 # Load a pre-trained circuit (e.g. a JPT saved to disk)
 with open("nested_action_model.json", "r") as f:
@@ -295,7 +295,7 @@ samples = list(query.evaluate(backend=backend))
 
 The backend calls `registry.get_model(parameters)` to retrieve the model before conditioning and
 sampling, so swapping in a JPT or any other
-{py:class}`~probabilistic_model.probabilistic_model.ProbabilisticModel` requires no changes to the
+{py:class}`~krrood.probabilistic_models.probabilistic_model.ProbabilisticModel` requires no changes to the
 query itself.
 
 ---
@@ -305,8 +305,8 @@ query itself.
 - {py:func}`~krrood.entity_query_language.factories.an`
 - {py:func}`~krrood.entity_query_language.factories.the`
 - {py:class}`~krrood.entity_query_language.query.match.Match`
-- {py:class}`~krrood.entity_query_language.backends.ProbabilisticBackend`
+- {py:class}`~krrood.parametrization.probabilistic_backend.ProbabilisticBackend`
 - {py:class}`~krrood.parametrization.parameterizer.UnderspecifiedParameters`
 - {py:class}`~krrood.parametrization.model_registries.ModelRegistry`
 - {py:class}`~krrood.parametrization.model_registries.DictRegistry`
-- {py:data}`~random_events.variable.compatible_types`
+- {py:data}`~krrood.random_events.variable.compatible_types`

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from typing import Tuple, Dict
 
 import gurobipy
 import numpy as np
@@ -11,7 +10,6 @@ from gurobipy import GRB
 from giskardpy.qp.exceptions import SolverReturnedFailureError, InfeasibleException
 from giskardpy.qp.qp_data import QPDataExplicit
 from giskardpy.qp.solvers.qp_solver import QPSolver
-from giskardpy.utils.math import fast_sparse_diagonal
 
 logger = logging.getLogger(__name__)
 
@@ -69,16 +67,16 @@ class QPSolverGurobi(QPSolver[QPDataExplicit]):
         for name in dir(gurobipy.GRB.status)
         if "__" not in name
     }
-    _times: Dict[Tuple[int, int, int], list] = defaultdict(list)
+    _times: dict[tuple[int, int, int], list] = defaultdict(list)
 
-    def init(self, qp_data: QPDataExplicit):
+    def init(self, *, qp_data: QPDataExplicit):
         self.qpProblem = gurobipy.Model("qp")
         self.x = self.qpProblem.addMVar(
             qp_data.quadratic_weights.shape[0],
             lb=qp_data.box_lower_constraints,
             ub=qp_data.box_upper_constraints,
         )
-        H = fast_sparse_diagonal(qp_data.quadratic_weights)
+        H = qp_data.hessian
         self.qpProblem.setMObjective(
             Q=H,
             c=qp_data.linear_weights,
@@ -135,8 +133,8 @@ class QPSolverGurobi(QPSolver[QPDataExplicit]):
             ubA_constraint_ids,
         )
 
-    def solver_call_explicit_interface(self, qp_data: QPDataExplicit) -> np.ndarray:
-        self.init(qp_data)
+    def solver_call_explicit_interface(self, *, qp_data: QPDataExplicit) -> np.ndarray:
+        self.init(qp_data=qp_data)
         self.qpProblem.optimize()
         success = self.qpProblem.status
         if success in {gurobipy.GRB.OPTIMAL, gurobipy.GRB.SUBOPTIMAL}:

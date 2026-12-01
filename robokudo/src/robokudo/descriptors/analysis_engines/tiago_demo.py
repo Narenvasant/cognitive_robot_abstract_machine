@@ -26,12 +26,13 @@ from robokudo.annotators.image_preprocessor import ImagePreprocessorAnnotator
 from robokudo.annotators.plane import PlaneAnnotator
 from robokudo.annotators.pointcloud_cluster_extractor import PointCloudClusterExtractor
 from robokudo.annotators.pointcloud_crop import PointcloudCropAnnotator
-from robokudo.annotators.query import QueryReply, GenerateQueryResult, QueryAnnotator
+from robokudo.annotators.query import GenerateQueryResult, QueryAnnotator
 from robokudo.descriptors.factories.cr_descriptor_factory import (
     CollectionReaderDescriptorFactory,
 )
 from robokudo.idioms import pipeline_init
 from robokudo.pipeline import Pipeline
+from robokudo.annotators.world_updating import WorldUpdatingAnnotator
 
 
 class AnalysisEngine(AnalysisEngineInterface):
@@ -86,7 +87,9 @@ class AnalysisEngine(AnalysisEngineInterface):
 
         :return: The configured pipeline for TIAGo perception
         """
-        tiago_config = CollectionReaderDescriptorFactory.create_descriptor("tiago")
+        tiago_config = CollectionReaderDescriptorFactory.create_descriptor(
+            camera="tiago"
+        )
 
         # pc_crop_config = PointcloudCropAnnotator.Descriptor()
         # pc_crop_config.parameters.
@@ -103,8 +106,8 @@ class AnalysisEngine(AnalysisEngineInterface):
                 PointCloudClusterExtractor(),
                 # ClusterPoseBBAnnotator(),
                 ClusterPosePCAAnnotator(),
+                WorldUpdatingAnnotator(),
                 GenerateQueryResult(),
-                QueryReply(),
             ]
         )
         return seq

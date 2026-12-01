@@ -25,11 +25,12 @@ from rclpy.executors import SingleThreadedExecutor
 
 from experiments.sage_10k.demos import Sage10kAbstractDemoHSRB
 from krrood.utils import recursive_subclasses
-from coraplex.execution_environment import simulated_robot
+from cramph.context import StatechartContext
+from coraplex.plans.executors import KinematicallySimulatedPlanExecutor
+from cramph.statechart import Statechart
 from semantic_digital_twin.adapters.ros.visualization.viz_marker import (
     VizMarkerPublisher,
 )
-from semantic_digital_twin.orm.ormatic_interface import *  # type: ignore
 
 
 def run_demo(demo: Sage10kAbstractDemoHSRB):
@@ -54,10 +55,16 @@ def run_demo(demo: Sage10kAbstractDemoHSRB):
     time.sleep(0.1)
 
     viz_marker_publisher = VizMarkerPublisher(_world=demo.world, node=node)
-    viz_marker_publisher.with_tf_publisher()
 
-    with simulated_robot:
-        demo.plan.perform()
+    plan_executor = KinematicallySimulatedPlanExecutor(
+        context=StatechartContext.with_extensions(
+            world=demo.world, extensions=demo.context_extensions
+        )
+    )
+    statechart = Statechart(context=plan_executor.context)
+    statechart.add_node(node=demo.plan)
+    plan_executor.compile(statechart=statechart)
+    plan_executor.execute()
 
     viz_marker_publisher.stop()
     del demo

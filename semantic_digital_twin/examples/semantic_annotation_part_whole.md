@@ -17,9 +17,9 @@ kernelspec:
 Many semantic annotations are made of *parts*: a drawer has a handle and a slider, a dresser has
 drawers and doors. This structural *part-of* relation is the **part-whole relationship**, and the
 semantic digital twin models it with the single, type-routed method
-{py:meth}`semantic_digital_twin.semantic_annotations.mixins.PartWholeRelationship.add`.
+{py:meth}`semantic_digital_twin.semantic_annotations.part_whole.relationship.HasParts.add`.
 
-Calling `whole.add(part)` does two things:
+Calling `whole.add(part=part)` does two things:
 
 1. It finds the typed *part-whole relationship field* of `whole` whose element type matches
    `type(part)` and stores the part there (a single-valued field like `handle`, or appends to a
@@ -40,13 +40,18 @@ Used Concepts:
 
 ## Composing built-in annotations with `add`
 
-Let's build a dresser whose drawer has a handle and a slider. We use the factories
+Let's build a dresser whose drawer has a handle and slides on rails. We use the factories
 (`create_with_new_body_in_world`) to quickly spawn each part with geometry, then wire them
-together with `add`.
+together with `add`. The rails are no part of their own: they are the prismatic connection the
+drawer hangs from, which `drawer.movable_joint` returns.
 
 ```{code-cell} ipython3
-from semantic_digital_twin.spatial_types.spatial_types import HomogeneousTransformationMatrix, Vector3
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle, Slider, Dresser
+import numpy as np
+
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
+from krrood_spatial_math.spatial_types import ScrewAxis
+from semantic_digital_twin.specifications.connections import ScrewAxisConnectionSpecification
+from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle, Dresser
 from semantic_digital_twin.spatial_computations.raytracer import RayTracer
 from semantic_digital_twin.world_description.geometry import Scale
 from semantic_digital_twin.world import World
@@ -65,33 +70,28 @@ with world.modify_world():
         scale=Scale(0.3, 0.3, 0.2),
         world=world,
         world_root_T_self=HomogeneousTransformationMatrix(),
+        parent_connection_specification=ScrewAxisConnectionSpecification(
+            screw_axis=ScrewAxis(translation_per_unit_position=Vector3.X()),
+        ),
     )
     handle = Handle.create_with_new_body_in_world(
         name="drawer_handle",
         world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=-0.15),
         world=world,
     )
-    slider = Slider.create_with_new_body_in_world(
-        name="drawer_slider",
-        world_root_T_self=HomogeneousTransformationMatrix(),
-        world=world,
-        parent_connection_specification=Slider.parent_connection_specification(
-            axis=Vector3.X()
-        ),
-    )
 
-    # One method, routed by type: handle -> drawer.handle, slider -> drawer.mechanical_joint
-    drawer.add(handle)
-    drawer.add(slider)
+    # One method, routed by type: handle -> drawer.handle
+    drawer.add(part=handle)
     # drawer -> dresser.drawers (a list field, so it is appended)
-    dresser.add(drawer)
+    dresser.add(part=drawer)
 
 # add routed each part to the field whose element type it matches.
 assert drawer.handle is handle
-assert drawer.mechanical_joint is slider
 assert drawer in dresser.drawers
+# Mounting the drawer kept the rails it slides on, now anchored at the dresser.
+assert drawer.movable_joint.parent is dresser.root
 print("drawer.handle:", drawer.handle)
-print("drawer.mechanical_joint:", drawer.mechanical_joint)
+print("drawer.movable_joint:", drawer.movable_joint)
 print("dresser.drawers:", dresser.drawers)
 
 rt = RayTracer(world)
@@ -105,7 +105,7 @@ exactly one part-whole relationship field of its target.
 ## Part-whole relationship fields for your own annotations
 
 Part kinds the library already models come with ready-made mixins — `HasHandle`, `HasDrawers`,
-`HasDoors`, `HasApertures`, `HasMechanicalJoint`, `HasLegs`, `HasSink`. Inheriting the mixin
+`HasDoors`, `HasApertures`, `HasLegs`, `HasSink`. Inheriting the mixin
 gives your annotation the field, its metadata, and the `add` routing for free; do not re-declare
 such a field yourself. Only a part kind that no mixin covers needs its own field, declared with
 `field(metadata=IsPartWholeRelationship().as_dict())`. That marker in the field's metadata — not
@@ -120,8 +120,9 @@ field of its own.
 from dataclasses import dataclass, field
 from typing import Optional
 
-from semantic_digital_twin.semantic_annotations.mixins import HasHandle, HasRootBody
-from semantic_digital_twin.semantic_annotations.part_whole import IsPartWholeRelationship
+from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
+from semantic_digital_twin.semantic_annotations.part_whole.relationship_marker import IsPartWholeRelationship
+from semantic_digital_twin.semantic_annotations.part_whole.furniture_parts import HasHandle
 
 @dataclass(eq=False)
 class EmergencyButton(HasRootBody):
@@ -154,9 +155,11 @@ with world.modify_world():
     )
     panel_handle = Handle.create_with_new_body_in_world(
         name="panel_handle",
-        world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(x=0.1, z=0.5),
+        world_root_T_self=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=0.1, z=0.5, roll=np.pi / 2
+        ),
         world=world,
-        scale=Scale(0.05, 0.1, 0.02),
+        scale=Scale(0.05, 0.02, 0.1),
     )
     panel_button = EmergencyButton.create_with_new_body_in_world(
         name="panel_button",
@@ -164,8 +167,8 @@ with world.modify_world():
         world=world,
         scale=Scale(0.03, 0.03, 0.02),
     )
-    panel.add(panel_handle)
-    panel.add(panel_button)
+    panel.add(part=panel_handle)
+    panel.add(part=panel_button)
 
 assert panel.handle is panel_handle
 assert panel.emergency_button is panel_button
@@ -175,11 +178,11 @@ print("panel.emergency_button is panel_button:", panel.emergency_button is panel
 
 If you try to add a part whose type matches none of the part-whole relationship fields, `add`
 refuses with
-{py:class}`semantic_digital_twin.exceptions.CannotBeAPartOf` — a `ControlPanel` has nowhere to put
+{py:class}`semantic_digital_twin.exceptions.NoFieldAcceptsEntity` — a `ControlPanel` has nowhere to put
 a `Drawer`:
 
 ```{code-cell} ipython3
-from semantic_digital_twin.exceptions import CannotBeAPartOf
+from semantic_digital_twin.exceptions import NoFieldAcceptsEntity
 
 with world.modify_world():
     stray_drawer = Drawer.create_with_new_body_in_world(
@@ -190,8 +193,8 @@ with world.modify_world():
     )
     rejected = False
     try:
-        panel.add(stray_drawer)
-    except CannotBeAPartOf as error:
+        panel.add(part=stray_drawer)
+    except NoFieldAcceptsEntity as error:
         rejected = True
         print("Rejected as expected:", error)
 

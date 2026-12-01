@@ -31,22 +31,68 @@ from krrood.entity_query_language.factories import an
 robot_pattern = an(ExampleRobot)(name="R2D2")
 ```
 
+## A match reads like an instance
+
+A match stands for the instance it describes, so the operations you would write on that
+instance are available on the match itself and build symbolic expressions: reading an
+attribute, indexing, comparing and arithmetic.
+
+```python
+robot = an(ExampleRobot)(name="R2D2").from_(domain=world.robots)
+
+robot.where(robot.battery >= 50)   # an attribute of the matched instance
+robot.where(robot == known_robot)  # the instance itself
+```
+
+The **first** parentheses after `an(Type)` always state the pattern, so a matched class
+whose instances are callable is called through a **second** pair - and an empty pattern
+still takes its own:
+
+```python
+adder = an(ExampleAdder)(offset=1)   # the pattern
+adder.where(adder(10) == 11)         # calling the matched instance
+
+an(ExampleAdder)()(10)               # no pattern, still called through the second pair
+```
+
+A second pattern is a mistake the language still catches: a matched class whose instances
+are not callable raises `CalledMatchMultipleTimes`, or `CalledMatchAfterResolution` once
+the match has been lowered.
+
 ## Binding to a domain with `.from_()`
 
-Chaining `.from_(domain)` after the call binds the match to a specific set of candidate objects.
+Chaining `.from_(domain=...)` after the call binds the match to a specific set of candidate objects.
 
 ```python
 from krrood.entity_query_language.factories import an, a
 
 # Create a variable for any 'Robot' in the 'world.robots' domain that matches the pattern
-r = an(ExampleRobot)(name="R2D2").from_(world.robots)
+r = an(ExampleRobot)(name="R2D2").from_(domain=world.robots)
 ```
 
 ```{hint}
-Use `an(Type)(...).from_(domain)` as the entry point for your structural queries when you need to
+Use `an(Type)(...).from_(domain=...)` as the entry point for your structural queries when you need to
 specify a domain, and `an(Type)` for nested child attributes. Use `the(...)` instead of `an(...)`
 when exactly one solution is expected.
 ```
+
+### A domain that depends on another variable
+
+The domain can also be an expression, such as an attribute of another variable. The match then
+ranges, for each value of that variable, over the instances of its type in the attribute's value:
+
+```python
+world = variable(ExampleWorld, worlds)
+connection = a(FixedConnection).from_(domain=world.connections)
+
+# One row per world and each of its own fixed connections
+rows = set_of(world, connection).tolist()
+```
+
+A match is part of the query it is used in, not a query of its own: `world` takes one value
+per row, wherever it occurs. A query you write yourself with `entity(...)` or `set_of(...)`
+and nest in another one is a scope of its own, so its variables range independently of the
+outer query, as in [aggregation subqueries](aggregators.md).
 
 ## Nested Matching
 
@@ -57,11 +103,11 @@ The real power of the match API comes from nesting. You can describe deeply nest
 fixed_connection = a(FixedConnection)(
     parent=an(ExampleContainer)(name="C1"),
     child=an(ExampleHandle)(name="H1")
-).from_(world.connections)
+).from_(domain=world.connections)
 ```
 
 ```{note}
-`.from_(domain)` is syntactic sugar. Under the hood, it sets the match's domain, which is later used
+`.from_(domain=...)` is syntactic sugar. Under the hood, it sets the match's domain, which is later used
 to create a {py:func}`~krrood.entity_query_language.factories.variable`,
  selects it using {py:func}`~krrood.entity_query_language.factories.entity` and automatically adds the corresponding {py:meth}`~krrood.entity_query_language.query.query.Query.where` clauses.
 ```
@@ -100,7 +146,7 @@ world_connections = [ExampleConnection(c1, h1)]
 conn = the(ExampleConnection)(
     parent=an(ExampleContainer)(name="Bin"),
     child=an(ExampleHandle)(name="Grip")
-).from_(world_connections)
+).from_(domain=world_connections)
 
 # 2. Execute the query
 result = conn.first()

@@ -1,3 +1,10 @@
+"""
+The alternative mappings and column types semantic_digital_twin stores its
+non-dataclass types, such as the world and the spatial types, with.
+"""
+
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from io import BytesIO
 from uuid import UUID
@@ -6,21 +13,26 @@ import numpy as np
 import trimesh
 import trimesh.exchange.stl
 from sqlalchemy import TypeDecorator, types
-from typing_extensions import List, Optional, Type
+from typing_extensions import Self
 
 from krrood.ormatic.data_access_objects.alternative_mappings import AlternativeMapping
 from semantic_digital_twin.mixin import HasSimulatorProperties
-from semantic_digital_twin.spatial_types import (
+from krrood_spatial_math.spatial_types import (
     RotationMatrix,
     Vector3,
     Point3,
     HomogeneousTransformationMatrix,
 )
-from semantic_digital_twin.spatial_types.spatial_types import (
+from krrood_spatial_math.spatial_types import (
     Quaternion,
     Pose,
+    Point2,
     Pose2D,
+    AxisAngle,
     SpatialType,
+    Displacement,
+    ScrewAxis,
+    Twist,
 )
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import Connection
@@ -38,16 +50,21 @@ from semantic_digital_twin.world_description.world_state import WorldState
 
 @dataclass(eq=False)
 class WorldMapping(HasSimulatorProperties, AlternativeMapping[World]):
-    kinematic_structure_entities: List[KinematicStructureEntity]
-    connections: List[Connection]
-    semantic_annotations: List[SemanticAnnotation]
-    degrees_of_freedom: List[DegreeOfFreedom]
+    """
+    A world as ORMatic stores it: the modifications that build it again, its state and
+    its entities.
+    """
+
+    kinematic_structure_entities: list[KinematicStructureEntity]
+    connections: list[Connection]
+    semantic_annotations: list[SemanticAnnotation]
+    degrees_of_freedom: list[DegreeOfFreedom]
     state: WorldState
-    name: Optional[str]
-    modification_history: List[WorldModelModificationBlock]
+    name: str | None
+    modification_history: list[WorldModelModificationBlock]
 
     @classmethod
-    def from_domain_object(cls, obj: World):
+    def from_domain_object(cls, *, obj: World):
         return cls(
             kinematic_structure_entities=obj.kinematic_structure_entities,
             connections=obj.connections,
@@ -56,7 +73,7 @@ class WorldMapping(HasSimulatorProperties, AlternativeMapping[World]):
             state=obj.state,
             name=obj.name,
             simulator_additional_properties=obj.simulator_additional_properties,
-            modification_history=obj._model_manager.model_modification_blocks,
+            modification_history=obj.modification_history,
         )
 
     def to_domain_object(self) -> World:
@@ -64,14 +81,14 @@ class WorldMapping(HasSimulatorProperties, AlternativeMapping[World]):
 
         with result.modify_world():
             for modification_block in self.modification_history:
-                modification_block.apply(result)
+                modification_block.apply(world=result)
 
             result.state = self.state
             result.state._world = result
         return result
 
     @classmethod
-    def required_pre_build_classes(cls) -> List[Type]:
+    def required_pre_build_classes(cls) -> list[type]:
         return [WorldState, SpatialType, WorldEntity]
 
     __hash__ = AlternativeMapping.__hash__
@@ -79,14 +96,14 @@ class WorldMapping(HasSimulatorProperties, AlternativeMapping[World]):
 
 @dataclass(eq=False)
 class WorldStateMapping(AlternativeMapping[WorldState]):
-    data: List[float]
-    ids: List[UUID]
+    data: list[float]
+    ids: list[UUID]
 
     @classmethod
-    def from_domain_object(cls, obj: WorldState):
+    def from_domain_object(cls, *, obj: WorldState):
         return cls(
-            data=obj._data.ravel().tolist(),
-            ids=obj._ids,
+            data=obj.data,
+            ids=obj.ids,
         )
 
     def to_domain_object(self) -> WorldState:
@@ -99,15 +116,20 @@ class WorldStateMapping(AlternativeMapping[WorldState]):
 
 @dataclass(eq=False)
 class Vector3Mapping(AlternativeMapping[Vector3]):
+    """
+    The coordinates of a :class:`Vector3`, as they evaluate in the world's state when
+    it is stored, and the frame it is expressed in.
+    """
+
     x: float
     y: float
     z: float
 
-    reference_frame: Optional[KinematicStructureEntity]
+    reference_frame: KinematicStructureEntity | None
 
     @classmethod
-    def from_domain_object(cls, obj: Vector3):
-        x, y, z, _ = obj.to_np().tolist()
+    def from_domain_object(cls, *, obj: Vector3):
+        x, y, z, _ = obj.evaluate().tolist()
         result = cls(x=x, y=y, z=z, reference_frame=obj.reference_frame)
         return result
 
@@ -119,15 +141,20 @@ class Vector3Mapping(AlternativeMapping[Vector3]):
 
 @dataclass(eq=False)
 class Point3Mapping(AlternativeMapping[Point3]):
+    """
+    The coordinates of a :class:`Point3`, as they evaluate in the world's state when it
+    is stored, and the frame it is expressed in.
+    """
+
     x: float
     y: float
     z: float
 
-    reference_frame: Optional[KinematicStructureEntity]
+    reference_frame: KinematicStructureEntity | None
 
     @classmethod
-    def from_domain_object(cls, obj: Point3):
-        x, y, z, _ = float(obj.x), float(obj.y), float(obj.z), obj.reference_frame
+    def from_domain_object(cls, *, obj: Point3):
+        x, y, z, _ = obj.evaluate().tolist()
         result = cls(x=x, y=y, z=z, reference_frame=obj.reference_frame)
         return result
 
@@ -139,16 +166,21 @@ class Point3Mapping(AlternativeMapping[Point3]):
 
 @dataclass(eq=False)
 class QuaternionMapping(AlternativeMapping[Quaternion]):
+    """
+    The components of a :class:`Quaternion`, as they evaluate in the world's state when
+    it is stored, and the frame it is expressed in.
+    """
+
     x: float
     y: float
     z: float
     w: float
 
-    reference_frame: Optional[KinematicStructureEntity]
+    reference_frame: KinematicStructureEntity | None
 
     @classmethod
-    def from_domain_object(cls, obj: Quaternion):
-        x, y, z, w = float(obj.x), float(obj.y), float(obj.z), float(obj.w)
+    def from_domain_object(cls, *, obj: Quaternion):
+        x, y, z, w = obj.evaluate().tolist()
         result = cls(x=x, y=y, z=z, w=w, reference_frame=obj.reference_frame)
         return result
 
@@ -163,22 +195,169 @@ class QuaternionMapping(AlternativeMapping[Quaternion]):
 
 
 @dataclass(eq=False)
-class RotationMatrixMapping(AlternativeMapping[RotationMatrix]):
-    rotation: Quaternion
-    reference_frame: Optional[KinematicStructureEntity]
+class AxisAngleMapping(AlternativeMapping[AxisAngle]):
+    """
+    The axis of an :class:`AxisAngle` and its angle, as the angle evaluates in the
+    world's state when it is stored, and the frame it is expressed in.
+    """
+
+    axis: Vector3
+    angle: float
+    reference_frame: KinematicStructureEntity | None
 
     @classmethod
-    def from_domain_object(cls, obj: RotationMatrix):
-        result = cls(rotation=obj.to_quaternion(), reference_frame=obj.reference_frame)
-        return result
+    def from_domain_object(cls, *, obj: AxisAngle):
+        return cls(
+            axis=obj.axis,
+            angle=float(obj.angle.evaluate()[0]),
+            reference_frame=obj.reference_frame,
+        )
+
+    def to_domain_object(self) -> AxisAngle:
+        return AxisAngle(
+            axis=self.axis, angle=self.angle, reference_frame=self.reference_frame
+        )
+
+    @classmethod
+    def required_pre_build_classes(cls) -> list[type]:
+        return [Vector3]
+
+
+@dataclass(eq=False)
+class DisplacementMapping(AlternativeMapping[Displacement]):
+    translation: Vector3
+    rotation_vector: Vector3
+    reference_frame: KinematicStructureEntity | None
+
+    @classmethod
+    def from_domain_object(cls, *, obj: Displacement):
+        return cls(
+            translation=obj.translation,
+            rotation_vector=obj.rotation_vector,
+            reference_frame=obj.reference_frame,
+        )
+
+    def to_domain_object(self) -> Displacement:
+        return Displacement(
+            translation=self.translation,
+            rotation_vector=self.rotation_vector,
+            reference_frame=self.reference_frame,
+        )
+
+    @classmethod
+    def required_pre_build_classes(cls) -> list[type]:
+        return [Vector3]
+
+
+@dataclass(eq=False, kw_only=True)
+class TwistMapping(AlternativeMapping[Twist]):
+    """
+    A :class:`Twist` stored as its two velocities and its reference frame.
+    """
+
+    angular_velocity: Vector3
+    """
+    The axis the body turns around, scaled by how fast it turns.
+    """
+
+    linear_velocity: Vector3
+    """
+    How fast the point of the body at the origin of the reference frame moves.
+    """
+
+    reference_frame: KinematicStructureEntity | None
+    """
+    The frame along whose axes both velocities are given.
+    """
+
+    @classmethod
+    def from_domain_object(cls, *, obj: Twist) -> Self:
+        return cls(
+            angular_velocity=obj.angular_velocity,
+            linear_velocity=obj.linear_velocity,
+            reference_frame=obj.reference_frame,
+        )
+
+    def to_domain_object(self) -> Twist:
+        return Twist(
+            angular_velocity=self.angular_velocity,
+            linear_velocity=self.linear_velocity,
+            reference_frame=self.reference_frame,
+        )
+
+    @classmethod
+    def required_pre_build_classes(cls) -> list[type]:
+        """
+        Extends :meth:`AlternativeMapping.required_pre_build_classes` by the
+        :class:`Vector3` both vectors are stored as.
+        """
+        return [Vector3]
+
+
+@dataclass(eq=False, kw_only=True)
+class ScrewAxisMapping(AlternativeMapping[ScrewAxis]):
+    """
+    A :class:`ScrewAxis` stored as its rotation and translation per unit of position and
+    its reference frame.
+    """
+
+    rotation_per_unit_position: Vector3
+    """
+    The axis the body turns around, scaled by the angle it turns by per unit of position.
+    """
+
+    translation_per_unit_position: Vector3
+    """
+    How far the point of the body at the origin of the reference frame moves per unit of
+    position.
+    """
+
+    reference_frame: KinematicStructureEntity | None
+    """
+    The frame along whose axes both parts are given.
+    """
+
+    @classmethod
+    def from_domain_object(cls, *, obj: ScrewAxis) -> Self:
+        return cls(
+            rotation_per_unit_position=obj.rotation_per_unit_position,
+            translation_per_unit_position=obj.translation_per_unit_position,
+            reference_frame=obj.reference_frame,
+        )
+
+    def to_domain_object(self) -> ScrewAxis:
+        return ScrewAxis(
+            rotation_per_unit_position=self.rotation_per_unit_position,
+            translation_per_unit_position=self.translation_per_unit_position,
+            reference_frame=self.reference_frame,
+        )
+
+    @classmethod
+    def required_pre_build_classes(cls) -> list[type]:
+        """
+        Extends :meth:`AlternativeMapping.required_pre_build_classes` by the
+        :class:`Vector3` both vectors are stored as.
+        """
+        return [Vector3]
+
+
+@dataclass(eq=False)
+class RotationMatrixMapping(AlternativeMapping[RotationMatrix]):
+    axis_angle: AxisAngle
+    reference_frame: KinematicStructureEntity | None
+
+    @classmethod
+    def from_domain_object(cls, *, obj: RotationMatrix):
+        return cls(axis_angle=obj.axis_angle, reference_frame=obj.reference_frame)
 
     def to_domain_object(self) -> RotationMatrix:
-        result = RotationMatrix.from_quaternion(self.rotation)
-        return result
+        rotation_matrix = self.axis_angle.rotation_matrix
+        rotation_matrix.reference_frame = self.reference_frame
+        return rotation_matrix
 
     @classmethod
-    def required_pre_build_classes(cls) -> List[Type]:
-        return [Quaternion]
+    def required_pre_build_classes(cls) -> list[type]:
+        return [AxisAngle]
 
 
 @dataclass(eq=False)
@@ -186,57 +365,49 @@ class HomogeneousTransformationMatrixMapping(
     AlternativeMapping[HomogeneousTransformationMatrix]
 ):
     position: Point3
-    rotation: Quaternion
+    axis_angle: AxisAngle
 
-    reference_frame: Optional[KinematicStructureEntity]
-    child_frame: Optional[KinematicStructureEntity]
+    reference_frame: KinematicStructureEntity | None
+    child_frame: KinematicStructureEntity | None
 
     @classmethod
-    def from_domain_object(cls, obj: HomogeneousTransformationMatrix):
-        position = obj.to_position()
-        rotation = obj.to_quaternion()
-        result = cls(
-            position=position,
-            rotation=rotation,
+    def from_domain_object(cls, *, obj: HomogeneousTransformationMatrix):
+        return cls(
+            position=obj.position,
+            axis_angle=obj.axis_angle,
             reference_frame=obj.reference_frame,
             child_frame=obj.child_frame,
         )
 
-        return result
-
     def to_domain_object(self) -> HomogeneousTransformationMatrix:
         return HomogeneousTransformationMatrix.from_point_rotation_matrix(
             point=self.position,
-            rotation_matrix=self.rotation.to_rotation_matrix(),
+            rotation_matrix=self.axis_angle.rotation_matrix,
             reference_frame=self.reference_frame,
             child_frame=self.child_frame,
         )
 
     @classmethod
-    def required_pre_build_classes(cls) -> List[Type]:
-        return [Quaternion, Point3]
+    def required_pre_build_classes(cls) -> list[type]:
+        return [Point3, AxisAngle]
 
 
 @dataclass(eq=False)
 class PoseMapping(AlternativeMapping[Pose]):
     position: Point3
-    orientation: Quaternion
-    reference_frame: Optional[KinematicStructureEntity] = field(
-        default=None, kw_only=True
-    )
+    axis_angle: AxisAngle
+    reference_frame: KinematicStructureEntity | None = field(default=None, kw_only=True)
 
     @classmethod
-    def from_domain_object(cls, obj: Pose):
-        position = obj.position
-        orientation = obj.orientation
-        result = cls(position=position, orientation=orientation)
+    def from_domain_object(cls, *, obj: Pose):
+        result = cls(position=obj.position, axis_angle=obj.axis_angle)
         result.reference_frame = obj.reference_frame
         return result
 
     def to_domain_object(self) -> Pose:
         return Pose(
             position=self.position,
-            orientation=self.orientation,
+            orientation=self.axis_angle.quaternion,
             reference_frame=self.reference_frame,
         )
 
@@ -270,32 +441,59 @@ class PoseMapping(AlternativeMapping[Pose]):
         )
 
     @classmethod
-    def required_pre_build_classes(cls) -> List[Type]:
-        return [Point3, Quaternion]
+    def required_pre_build_classes(cls) -> list[type]:
+        return [Point3, AxisAngle]
+
+
+@dataclass(eq=False)
+class Point2Mapping(AlternativeMapping[Point2]):
+    """
+    The coordinates of a :class:`Point2`, as they evaluate in the world's state when it
+    is stored, and the frame it is expressed in.
+    """
+
+    x: float
+    y: float
+
+    reference_frame: KinematicStructureEntity | None
+
+    @classmethod
+    def from_domain_object(cls, *, obj: Point2):
+        x, y = obj.evaluate().tolist()[:2]
+        result = cls(x=x, y=y, reference_frame=obj.reference_frame)
+        return result
+
+    def to_domain_object(self) -> Point2:
+        return Point2(x=self.x, y=self.y, reference_frame=self.reference_frame)
 
 
 @dataclass(eq=False)
 class Pose2DMapping(AlternativeMapping[Pose2D]):
-    x: float
-    y: float
+    """
+    The position of a :class:`Pose2D` and its yaw, as the yaw evaluates in the world's
+    state when it is stored, and the frame it is expressed in.
+    """
+
+    position: Point2
     yaw: float
-    reference_frame: Optional[KinematicStructureEntity] = field(
-        default=None, kw_only=True
-    )
+    reference_frame: KinematicStructureEntity | None = field(default=None, kw_only=True)
 
     @classmethod
-    def from_domain_object(cls, obj: Pose2D):
-        result = cls(x=float(obj.x), y=float(obj.y), yaw=float(obj.yaw))
+    def from_domain_object(cls, *, obj: Pose2D):
+        result = cls(position=obj.position, yaw=float(obj.yaw.evaluate()[0]))
         result.reference_frame = obj.reference_frame
         return result
 
     def to_domain_object(self) -> Pose2D:
         return Pose2D(
-            x=self.x,
-            y=self.y,
+            position=self.position,
             yaw=self.yaw,
             reference_frame=self.reference_frame,
         )
+
+    @classmethod
+    def required_pre_build_classes(cls) -> list[type]:
+        return [Point2]
 
 
 class TrimeshType(TypeDecorator):
@@ -311,7 +509,7 @@ class TrimeshType(TypeDecorator):
         # return binary version of trimesh
         return trimesh.exchange.stl.export_stl(value)
 
-    def process_result_value(self, value: impl, dialect) -> Optional[trimesh.Trimesh]:
+    def process_result_value(self, value: impl, dialect) -> trimesh.Trimesh | None:
         if value is None:
             return None
         mesh = trimesh.Trimesh(**trimesh.exchange.stl.load_stl_binary(BytesIO(value)))

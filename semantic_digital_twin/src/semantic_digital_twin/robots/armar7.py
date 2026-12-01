@@ -1,21 +1,22 @@
+"""
+The ARMAR-7 robot: its joints and robot parts.
+"""
+
 from __future__ import annotations
 
-import os
-from abc import ABC
-from collections import defaultdict
+# %% Imports
 from dataclasses import dataclass
-from importlib.resources import files
-from pathlib import Path
-from typing import Self, Union, List
+from typing_extensions import Self
 
-from semantic_digital_twin.collision_checking.collision_rules import (
-    SelfCollisionMatrixRule,
-)
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.datastructures.definitions import (
+    JointName,
     GripperState,
     StaticJointState,
     TorsoState,
 )
+from semantic_digital_twin.datastructures.camera_model import FieldOfViewCameraModel
+from semantic_digital_twin.datastructures.field_of_view import FieldOfView
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.robot_part_mixins import (
@@ -24,34 +25,76 @@ from semantic_digital_twin.robots.robot_part_mixins import (
     HasTorso,
     HasMobileBase,
     HasFingers,
-    TGenericFingerOtherThanThumb,
-    HasSensors,
 )
-from semantic_digital_twin.world_description.connections import OmniDrive
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
     Arm,
-    Camera,
+    RobotCamera,
     Finger,
     Neck,
     Torso,
     MobileBase,
     EndEffector,
 )
-from semantic_digital_twin.datastructures.field_of_view import FieldOfView
-from semantic_digital_twin.spatial_types import Quaternion, Vector3
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
+from semantic_digital_twin.world_description.connections import OmniDrive
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
 
+# %% Robot parts
+
+
+class Armar7Joint(JointName):
+    """
+    Names of the Armar7's commandable connections, as spelled in its URDF.
+
+    Members are usable wherever a connection name is expected, so a configuration keyed by
+    them stays a plain mapping of names to positions.
+
+    ..note:: Each hand exposes its four actuators; the phalanx joints they drive and the
+        virtual gaze connections are left out.
+    """
+
+    ANKLE = "Ankle"
+    KNEE = "Knee"
+    HIP = "Hip"
+    NECK_YAW = "Neck_1_Yaw"
+    NECK_PITCH = "Neck_2_Pitch"
+
+    LEFT_ARM_1 = "ArmL1_Cla1"
+    LEFT_ARM_2 = "ArmL2_Sho1"
+    LEFT_ARM_3 = "ArmL3_Sho2"
+    LEFT_ARM_4 = "ArmL4_Sho3"
+    LEFT_ARM_5 = "ArmL5_Elb1"
+    LEFT_ARM_6 = "ArmL6_Elb2"
+    LEFT_ARM_7 = "ArmL7_Wrist_Hemisphere_A"
+    LEFT_ARM_8 = "ArmL8_Wrist_Hemisphere_B"
+    LEFT_HAND_FINGERS = "LeftHandFingers"
+    LEFT_HAND_INDEX = "LeftHandIndex"
+    LEFT_HAND_THUMB_CIRCUMDUCTION = "LeftHandThumbCircumduction"
+    LEFT_HAND_THUMB_FLEXION = "LeftHandThumbFlexion"
+
+    RIGHT_ARM_1 = "ArmR1_Cla1"
+    RIGHT_ARM_2 = "ArmR2_Sho1"
+    RIGHT_ARM_3 = "ArmR3_Sho2"
+    RIGHT_ARM_4 = "ArmR4_Sho3"
+    RIGHT_ARM_5 = "ArmR5_Elb1"
+    RIGHT_ARM_6 = "ArmR6_Elb2"
+    RIGHT_ARM_7 = "ArmR7_Wrist_Hemisphere_A"
+    RIGHT_ARM_8 = "ArmR8_Wrist_Hemisphere_B"
+    RIGHT_HAND_FINGERS = "RightHandFingers"
+    RIGHT_HAND_INDEX = "RightHandIndex"
+    RIGHT_HAND_THUMB_CIRCUMDUCTION = "RightHandThumbCircumduction"
+    RIGHT_HAND_THUMB_FLEXION = "RightHandThumbFlexion"
+
 
 @dataclass(eq=False)
 class Armar7LeftThumb(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -70,11 +113,10 @@ class Armar7LeftThumb(Finger):
 
 @dataclass(eq=False)
 class Armar7LeftRingFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -93,11 +135,10 @@ class Armar7LeftRingFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7LeftPinkyFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -116,11 +157,10 @@ class Armar7LeftPinkyFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7LeftMiddleFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -139,11 +179,10 @@ class Armar7LeftMiddleFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7LeftIndexFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -162,11 +201,10 @@ class Armar7LeftIndexFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7RightThumb(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -185,11 +223,10 @@ class Armar7RightThumb(Finger):
 
 @dataclass(eq=False)
 class Armar7RightRingFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -208,11 +245,10 @@ class Armar7RightRingFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7RightPinkyFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -231,11 +267,10 @@ class Armar7RightPinkyFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7RightMiddleFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -254,11 +289,10 @@ class Armar7RightMiddleFinger(Finger):
 
 @dataclass(eq=False)
 class Armar7RightIndexFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -286,11 +320,10 @@ class Armar7LeftGripper(
         Armar7LeftIndexFinger,
     ],
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
@@ -307,6 +340,14 @@ class Armar7LeftGripper(
 
         return [gripper_open, gripper_close]
 
+    @property
+    def approach_axis(self) -> Vector3:
+        return Vector3.Z(reference_frame=self.tool_frame)
+
+    @property
+    def closing_axis(self) -> Vector3:
+        return Vector3.NEGATIVE_X(reference_frame=self.tool_frame)
+
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
@@ -318,7 +359,6 @@ class Armar7LeftGripper(
             tool_frame=robot_root._world.get_body_in_branch_by_name(
                 robot_root, "Hand L TCP_link"
             ),
-            front_facing_orientation=Quaternion(-0.5, 0.5, -0.5, 0.5),
         )
 
 
@@ -333,11 +373,10 @@ class Armar7RightGripper(
         Armar7RightIndexFinger,
     ],
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
@@ -354,6 +393,14 @@ class Armar7RightGripper(
 
         return [gripper_open, gripper_close]
 
+    @property
+    def approach_axis(self) -> Vector3:
+        return Vector3.Z(reference_frame=self.tool_frame)
+
+    @property
+    def closing_axis(self) -> Vector3:
+        return Vector3.NEGATIVE_X(reference_frame=self.tool_frame)
+
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
@@ -365,17 +412,15 @@ class Armar7RightGripper(
             tool_frame=robot_root._world.get_body_in_branch_by_name(
                 robot_root, "Hand R TCP_link"
             ),
-            front_facing_orientation=Quaternion(-0.5, 0.5, -0.5, 0.5),
         )
 
 
 @dataclass(eq=False)
 class Armar7LeftArm(Arm[Armar7LeftGripper]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         vals = [0.0, 0.0, 0.25, 0.5, 1.0, 1.0, 0.0, 0.0]
         arm_park = JointState.from_mapping(
             name=PrefixedName("left_arm_park", prefix=self.name.name),
@@ -400,11 +445,10 @@ class Armar7LeftArm(Arm[Armar7LeftGripper]):
 
 @dataclass(eq=False)
 class Armar7RightArm(Arm[Armar7RightGripper]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         vals = [0.0, 0.0, 0.25, -0.5, 1.0, -1.0, 0.0, 0.0]
         arm_park = JointState.from_mapping(
             name=PrefixedName("right_arm_park", prefix=self.name.name),
@@ -428,37 +472,41 @@ class Armar7RightArm(Arm[Armar7RightGripper]):
 
 
 @dataclass(eq=False)
-class AzureKinectRGB(Camera):
-
+class AzureKinectRGB(RobotCamera[FieldOfViewCameraModel]):
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
-            root=robot_root._world.get_body_in_branch_by_name(
-                robot_root, "AzureKinect_RGB_link"
+            root=cls.create_optical_body(
+                robot_root._world.get_body_in_branch_by_name(
+                    robot_root, "AzureKinect_RGB_link"
+                ),
+                HomogeneousTransformationMatrix(),
             ),
-            forward_facing_axis=Vector3.Z(),
-            field_of_view=FieldOfView(horizontal_angle=0.99483, vertical_angle=0.75049),
+            camera_model=FieldOfViewCameraModel(
+                angular_extent=FieldOfView(
+                    horizontal_angle=0.99483, vertical_angle=0.75049
+                )
+            ),
             minimal_height=1.3715,
             maximal_height=1.7365,
             default_camera=True,
         )
 
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
 
 @dataclass(eq=False)
 class Armar7Neck(Neck[AzureKinectRGB]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -479,11 +527,10 @@ class Armar7Neck(Neck[AzureKinectRGB]):
 class Armar7Torso(
     Torso, HasLeftRightArm[Armar7LeftArm, Armar7RightArm], HasNeck[Armar7Neck]
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         torso_joints = self.active_connections
         torso_low = JointState.from_mapping(
             name=PrefixedName("torso_low", prefix=self.name.name),
@@ -518,11 +565,14 @@ class Armar7Torso(
 
 @dataclass(eq=False)
 class Armar7MobileBase(MobileBase[OmniDrive], HasTorso[Armar7Torso]):
+    @classproperty
+    def forward_axis(cls) -> Vector3:
+        return Vector3.Y()
 
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -533,7 +583,6 @@ class Armar7MobileBase(MobileBase[OmniDrive], HasTorso[Armar7Torso]):
             root=robot_root._world.get_body_in_branch_by_name(
                 robot_root, "Dummy_Platform_link"
             ),
-            forward_axis=Vector3.Y(),
         )
 
 
@@ -551,7 +600,7 @@ class Armar7(AbstractRobot, HasMobileBase[Armar7MobileBase]):
 
     @classmethod
     def _get_root_body_name(cls) -> str:
-        return "Dummy_Platform_link"
+        return "root"
 
     def _setup_collision_rules(self):
         pass

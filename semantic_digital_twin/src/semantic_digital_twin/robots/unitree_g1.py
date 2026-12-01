@@ -1,13 +1,19 @@
+"""
+The Unitree G1 robot: its joints, hands and other robot parts.
+"""
+
 from __future__ import annotations
 
+# %% Imports
 import os
 from abc import ABC
 from collections import defaultdict
 from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
-from typing import Self, Union, List
+from typing_extensions import Self
 
+from krrood.patterns.classproperty import classproperty
 from semantic_digital_twin.collision_checking.collision_matrix import (
     MaxAvoidedCollisionsOverride,
 )
@@ -17,6 +23,7 @@ from semantic_digital_twin.collision_checking.collision_rules import (
     SelfCollisionMatrixRule,
 )
 from semantic_digital_twin.datastructures.definitions import (
+    JointName,
     GripperState,
     StaticJointState,
 )
@@ -36,27 +43,84 @@ from semantic_digital_twin.world_description.connections import OmniDrive
 from semantic_digital_twin.robots.robot_parts import (
     AbstractRobot,
     Arm,
-    Camera,
+    RobotCamera,
     Finger,
     Neck,
     Torso,
     MobileBase,
     EndEffector,
 )
+from semantic_digital_twin.datastructures.camera_model import FieldOfViewCameraModel
 from semantic_digital_twin.datastructures.field_of_view import FieldOfView
-from semantic_digital_twin.spatial_types import Quaternion, Vector3
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Vector3
 from semantic_digital_twin.world_description.world_entity import (
     KinematicStructureEntity,
 )
 
+# %% Robot parts
+
+
+class UnitreeG1Joint(JointName):
+    """
+    Names of the UnitreeG1's commandable connections, as spelled in its URDF.
+
+    Members are usable wherever a connection name is expected, so a configuration keyed
+    by them stays a plain mapping of names to positions.
+    """
+
+    WAIST_YAW = "waist_yaw_joint"
+    WAIST_ROLL = "waist_roll_joint"
+    WAIST_PITCH = "waist_pitch_joint"
+
+    LEFT_SHOULDER_PITCH = "left_shoulder_pitch_joint"
+    LEFT_SHOULDER_ROLL = "left_shoulder_roll_joint"
+    LEFT_SHOULDER_YAW = "left_shoulder_yaw_joint"
+    LEFT_ELBOW = "left_elbow_joint"
+    LEFT_WRIST_ROLL = "left_wrist_roll_joint"
+    LEFT_WRIST_PITCH = "left_wrist_pitch_joint"
+    LEFT_WRIST_YAW = "left_wrist_yaw_joint"
+    LEFT_THUMB_0 = "left_hand_thumb_0_joint"
+    LEFT_THUMB_1 = "left_hand_thumb_1_joint"
+    LEFT_THUMB_2 = "left_hand_thumb_2_joint"
+    LEFT_INDEX_0 = "left_hand_index_0_joint"
+    LEFT_INDEX_1 = "left_hand_index_1_joint"
+    LEFT_MIDDLE_0 = "left_hand_middle_0_joint"
+    LEFT_MIDDLE_1 = "left_hand_middle_1_joint"
+    LEFT_HIP_PITCH = "left_hip_pitch_joint"
+    LEFT_HIP_ROLL = "left_hip_roll_joint"
+    LEFT_HIP_YAW = "left_hip_yaw_joint"
+    LEFT_KNEE = "left_knee_joint"
+    LEFT_ANKLE_PITCH = "left_ankle_pitch_joint"
+    LEFT_ANKLE_ROLL = "left_ankle_roll_joint"
+
+    RIGHT_SHOULDER_PITCH = "right_shoulder_pitch_joint"
+    RIGHT_SHOULDER_ROLL = "right_shoulder_roll_joint"
+    RIGHT_SHOULDER_YAW = "right_shoulder_yaw_joint"
+    RIGHT_ELBOW = "right_elbow_joint"
+    RIGHT_WRIST_ROLL = "right_wrist_roll_joint"
+    RIGHT_WRIST_PITCH = "right_wrist_pitch_joint"
+    RIGHT_WRIST_YAW = "right_wrist_yaw_joint"
+    RIGHT_THUMB_0 = "right_hand_thumb_0_joint"
+    RIGHT_THUMB_1 = "right_hand_thumb_1_joint"
+    RIGHT_THUMB_2 = "right_hand_thumb_2_joint"
+    RIGHT_INDEX_0 = "right_hand_index_0_joint"
+    RIGHT_INDEX_1 = "right_hand_index_1_joint"
+    RIGHT_MIDDLE_0 = "right_hand_middle_0_joint"
+    RIGHT_MIDDLE_1 = "right_hand_middle_1_joint"
+    RIGHT_HIP_PITCH = "right_hip_pitch_joint"
+    RIGHT_HIP_ROLL = "right_hip_roll_joint"
+    RIGHT_HIP_YAW = "right_hip_yaw_joint"
+    RIGHT_KNEE = "right_knee_joint"
+    RIGHT_ANKLE_PITCH = "right_ankle_pitch_joint"
+    RIGHT_ANKLE_ROLL = "right_ankle_roll_joint"
+
 
 @dataclass(eq=False)
 class UnitreeG1LeftThumb(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -75,11 +139,10 @@ class UnitreeG1LeftThumb(Finger):
 
 @dataclass(eq=False)
 class UnitreeG1LeftIndexFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -98,11 +161,10 @@ class UnitreeG1LeftIndexFinger(Finger):
 
 @dataclass(eq=False)
 class UnitreeG1LeftMiddleFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -121,11 +183,10 @@ class UnitreeG1LeftMiddleFinger(Finger):
 
 @dataclass(eq=False)
 class UnitreeG1RightThumb(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -144,11 +205,10 @@ class UnitreeG1RightThumb(Finger):
 
 @dataclass(eq=False)
 class UnitreeG1RightIndexFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -167,11 +227,10 @@ class UnitreeG1RightIndexFinger(Finger):
 
 @dataclass(eq=False)
 class UnitreeG1RightMiddleFinger(Finger):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -197,11 +256,10 @@ class UnitreeG1LeftHand(
         UnitreeG1LeftMiddleFinger,
     ],
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
@@ -217,6 +275,14 @@ class UnitreeG1LeftHand(
         )
 
         return [gripper_open, gripper_close]
+
+    @property
+    def approach_axis(self) -> Vector3:
+        return Vector3.X(reference_frame=self.tool_frame)
+
+    @property
+    def closing_axis(self) -> Vector3:
+        return Vector3.Y(reference_frame=self.tool_frame)
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
@@ -229,7 +295,6 @@ class UnitreeG1LeftHand(
             tool_frame=robot_root._world.get_body_in_branch_by_name(
                 robot_root, "left_hand_tool_frame"
             ),
-            front_facing_orientation=Quaternion(),
         )
 
 
@@ -242,11 +307,10 @@ class UnitreeG1RightHand(
         UnitreeG1RightMiddleFinger,
     ],
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         gripper_joints = self.active_connections
 
         gripper_open = JointState.from_mapping(
@@ -263,6 +327,14 @@ class UnitreeG1RightHand(
 
         return [gripper_open, gripper_close]
 
+    @property
+    def approach_axis(self) -> Vector3:
+        return Vector3.X(reference_frame=self.tool_frame)
+
+    @property
+    def closing_axis(self) -> Vector3:
+        return Vector3.Y(reference_frame=self.tool_frame)
+
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
@@ -274,17 +346,15 @@ class UnitreeG1RightHand(
             tool_frame=robot_root._world.get_body_in_branch_by_name(
                 robot_root, "right_hand_tool_frame"
             ),
-            front_facing_orientation=Quaternion(),
         )
 
 
 @dataclass(eq=False)
 class UnitreeG1LeftArm(Arm[UnitreeG1LeftHand]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         arm_park = JointState.from_mapping(
             name=PrefixedName("left_arm_park", prefix=self.name.name),
             mapping=dict(
@@ -310,11 +380,10 @@ class UnitreeG1LeftArm(Arm[UnitreeG1LeftHand]):
 
 @dataclass(eq=False)
 class UnitreeG1RightArm(Arm[UnitreeG1RightHand]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         arm_park = JointState.from_mapping(
             name=PrefixedName("right_arm_park", prefix=self.name.name),
             mapping=dict(
@@ -339,35 +408,39 @@ class UnitreeG1RightArm(Arm[UnitreeG1RightHand]):
 
 
 @dataclass(eq=False)
-class D435(Camera):
-
+class D435(RobotCamera[FieldOfViewCameraModel]):
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
         cls, robot_root: KinematicStructureEntity
     ) -> Self:
         return cls(
-            root=robot_root._world.get_body_in_branch_by_name(robot_root, "d435_link"),
-            forward_facing_axis=Vector3.Z(),
-            field_of_view=FieldOfView(horizontal_angle=0.99483, vertical_angle=0.75049),
+            root=cls.create_optical_body(
+                robot_root._world.get_body_in_branch_by_name(robot_root, "d435_link"),
+                HomogeneousTransformationMatrix(),
+            ),
+            camera_model=FieldOfViewCameraModel(
+                angular_extent=FieldOfView(
+                    horizontal_angle=0.99483, vertical_angle=0.75049
+                )
+            ),
             minimal_height=1.27,
             maximal_height=1.60,
             default_camera=True,
         )
 
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
 
 @dataclass(eq=False)
 class UnitreeG1Neck(Neck[D435]):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -384,11 +457,10 @@ class UnitreeG1Neck(Neck[D435]):
 class UnitreeG1Torso(
     Torso, HasLeftRightArm[UnitreeG1LeftArm, UnitreeG1RightArm], HasNeck[UnitreeG1Neck]
 ):
-
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         self._setup_hardware_interfaces_for_active_connections()
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
     @classmethod
@@ -403,6 +475,9 @@ class UnitreeG1Torso(
 
 @dataclass(eq=False)
 class UnitreeG1MobileBase(MobileBase[OmniDrive]):
+    @classproperty
+    def forward_axis(cls) -> Vector3:
+        return Vector3.X()
 
     @classmethod
     def setup_default_configuration_in_world_below_robot_root(
@@ -412,10 +487,10 @@ class UnitreeG1MobileBase(MobileBase[OmniDrive]):
             root=robot_root._world.get_body_in_branch_by_name(robot_root, "pelvis"),
         )
 
-    def setup_hardware_interfaces(self):
+    def setup_hardware_interfaces(self) -> None:
         pass
 
-    def setup_joint_states(self) -> List[JointState]:
+    def setup_joint_states(self) -> list[JointState]:
         return []
 
 

@@ -1,69 +1,89 @@
+"""
+Mixins that give semantic annotations a shared trait, such as having a handle or moving
+on a joint of their own.
+"""
+
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import dataclasses
 from dataclasses import dataclass, field
-from typing import Tuple
+from typing_extensions import TYPE_CHECKING, Callable, Generic, Self, TypeVar
 
 import numpy as np
 import trimesh
-from krrood.class_diagrams.class_diagram import WrappedClass
+from trimesh.util import concatenate
 from krrood.entity_query_language.factories import variable_from, entity, variable, an
-from krrood.ormatic.utils import classproperty
+from krrood.patterns.classproperty import classproperty
+from krrood.parametrization.model_registries import ModelRegistry
+from krrood.patterns.mixin import Mixin
 from krrood.patterns.subclass_safe_generic import SubClassSafeGeneric
-from probabilistic_model.distributions.gaussian import GaussianDistribution
-from probabilistic_model.distributions.helper import make_dirac
-from probabilistic_model.probabilistic_circuit.rx.helper import (
+from krrood.probabilistic_models.distributions.gaussian import GaussianDistribution
+from krrood.probabilistic_models.distributions.helper import make_dirac
+from krrood.probabilistic_models.probabilistic_circuit.rx.helper import (
     uniform_measure_of_event,
 )
-from probabilistic_model.probabilistic_circuit.rx.probabilistic_circuit import (
+from krrood.probabilistic_models.probabilistic_circuit.rx.probabilistic_circuit import (
     ProbabilisticCircuit,
     ProductUnit,
     SumUnit,
     leaf,
 )
-from random_events.product_algebra import Event
-from random_events.set import Set as EventSet
-from random_events.variable import Symbolic
-from typing_extensions import (
-    TYPE_CHECKING,
-    Generic,
-    List,
-    Optional,
-    Self,
-    Set,
-    Type,
-    TypeVar,
-)
+from krrood.random_events.product_algebra import Event
+from krrood.random_events.set import Set as EventSet
+from krrood.random_events.variable import Symbolic
 
-from semantic_digital_twin.api import (
-    BodySpecification,
+from semantic_digital_twin.specifications.connections import (
+    ScrewAxisConnectionSpecification,
     ConnectionSpecification,
-    FixedConnectionSpecification,
-    PartSpecificationBinding,
+)
+from semantic_digital_twin.specifications.kinematic_structure_entities import (
+    BodySpecification,
     RegionSpecification,
-    SemanticAnnotationWithRootSpecification,
     KinematicStructureEntitySpecification,
+)
+from semantic_digital_twin.specifications.semantic_annotations import (
+    PartSpecificationBinding,
+    SemanticAnnotationWithRootSpecification,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.datastructures.variables import SpatialVariables
 from semantic_digital_twin.exceptions import (
-    AmbiguousPart,
-    CannotBeAPartOf,
-    UnknownPartWholeRelationshipField,
+    MissingMovableJointError,
+    NoGraspGeometry,
+    NoSupportingSurfaceError,
 )
-from semantic_digital_twin.reasoning.predicates import is_supported_by
-from semantic_digital_twin.semantic_annotations.part_whole import (
+from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
+from krrood.entity_query_language.query.match import Match
+from semantic_digital_twin.grasping.grasp_strategies import (
+    GraspFromAnySide,
+    GraspStrategy,
+)
+from semantic_digital_twin.grasping.object_relative_grasp import draw_grasps
+from semantic_digital_twin.reasoning.predicates import SupportedBy
+from semantic_digital_twin.semantic_annotations.qualities.mixins import (
+    HasMaterialElasticity,
+)
+from semantic_digital_twin.semantic_annotations.part_whole.relationship_marker import (
     IsPartWholeRelationship,
 )
-from semantic_digital_twin.spatial_types import (
+from krrood_spatial_math.spatial_types import (
+    LineSegment3,
     Point3,
     HomogeneousTransformationMatrix,
     Vector3,
 )
+from krrood_spatial_math.spatial_types import Pose, RotationMatrix
 from semantic_digital_twin.world_description.connections import (
     FixedConnection,
+    ActiveConnection1DOF,
+    ScrewAxisConnection,
 )
-from semantic_digital_twin.world_description.geometry import Scale
+from semantic_digital_twin.world_description.geometry import (
+    VolumetricBoundingBox,
+    Color,
+    Scale,
+)
 from semantic_digital_twin.world_description.shape_collection import (
     BoundingBoxCollection,
 )
@@ -79,17 +99,15 @@ from semantic_digital_twin.world_description.world_modification import (
 )
 
 if TYPE_CHECKING:
+    from semantic_digital_twin.grasping.object_relative_grasp import GraspResult
     from semantic_digital_twin.world import World
     from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-        Drawer,
-        Door,
-        Handle,
-        Aperture,
-        MechanicalJoint,
-        Leg,
-        Sink,
+        Wall,
     )
     from semantic_digital_twin.world import World
+    from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import (
+        PlanarGraphOfBoundingBoxes,
+    )
 
 
 @dataclass(eq=False)
@@ -98,7 +116,7 @@ class IsPerceivable:
     A mixin class for semantic annotations that can be perceived.
     """
 
-    class_label: Optional[str] = field(default=None, kw_only=True)
+    class_label: str | None = field(default=None, kw_only=True)
     """
     The exact class label of the perceived object.
     """
@@ -111,10 +129,27 @@ TKinematicStructureEntity = TypeVar(
 
 @dataclass(eq=False)
 class HasRootKinematicStructureEntity(
-    SemanticAnnotation, Generic[TKinematicStructureEntity], SubClassSafeGeneric
+    SemanticAnnotation, Generic[TKinematicStructureEntity], SubClassSafeGeneric, Mixin
 ):
     """
     Base class for shared method for HasRootBody and HasRootRegion.
+
+    Building a specification takes two steps:
+    :meth:`get_default_root_kinematic_structure_entity_specification` describes the root entity's geometry,
+    and :meth:`get_annotation_specification` wraps that root into the spawnable
+    annotation specification.
+
+    .. code-block:: python
+
+        Handle.get_annotation_specification(
+            "handle",
+            Handle.get_default_root_kinematic_structure_entity_specification(
+                scale=Scale(0.1, 0.05, 0.05), thickness=0.01
+            ),
+        )
+
+    Every geometry parameter belongs to the first step, so a type's geometry is
+    described in exactly one place.
     """
 
     root: TKinematicStructureEntity = field(kw_only=True)
@@ -123,13 +158,30 @@ class HasRootKinematicStructureEntity(
     """
 
     @property
+    def combined_mesh(self) -> trimesh.Trimesh:
+        """
+        :return: The collision geometry of every body of this annotation, merged into a single
+        mesh expressed in the frame of :attr:`root`.
+
+        ..note:: Rebuilt on every access, since the bodies move relative to each other
+            with the world state.
+        """
+        return concatenate(
+            [
+                shape.mesh_in_frame(self.root)
+                for body in self.bodies_with_collision
+                for shape in body.collision
+            ]
+        )
+
+    @property
     def scale(self) -> Scale:
         return Scale(
             *(self.root.combined_mesh.bounds[1] - self.root.combined_mesh.bounds[0])
         )
 
     @property
-    def min_max_points(self) -> Tuple[Point3, Point3]:
+    def min_max_points(self) -> tuple[Point3, Point3]:
         min = Point3.from_iterable(self.root.combined_mesh.bounds[0])
         max = Point3.from_iterable(self.root.combined_mesh.bounds[1])
         return min, max
@@ -138,45 +190,25 @@ class HasRootKinematicStructureEntity(
         return hash((self.__class__, self.root))
 
     @classmethod
-    def parent_connection_specification(cls) -> ConnectionSpecification:
-        """
-        Build the connection that attaches this annotation's root entity to its parent.
-
-        Annotation types whose connection takes parameters override this with their own
-        concrete signature, so callers get the parameters that family actually uses and
-        nothing else (e.g. :meth:`Slider.parent_connection_specification` takes an
-        ``axis``, this one takes none).
-
-        :meth:`get_specification` calls this to fill in the connection
-        when the caller supplies none. To parameterize it, call this method yourself and
-        hand the result to that factory.
-
-        .. warning:: Every override must stay callable with no arguments, since that is
-            how the default is resolved. Add parameters only with defaults.
-
-        .. note:: Currently always fixed, except for sliders and hinges. This may change
-            in the future, so override where needed.
-
-        :return: A freshly built connection specification.
-        """
-        return FixedConnectionSpecification()
-
-    @classmethod
     @abstractmethod
-    def get_default_root_specification(
+    def get_default_root_kinematic_structure_entity_specification(
         cls,
         name: str | None = None,
-        scale: Optional[Scale] = None,
-        connection_specification: Optional[ConnectionSpecification] = None,
+        scale: Scale | None = None,
+        connection_specification: ConnectionSpecification | None = None,
     ) -> KinematicStructureEntitySpecification:
         """
-        Build this type's default root entity specification.
+        Build this type's default root entity specification, the geometry only.
 
         Implemented once per root entity kind (:class:`HasRootBody` yields a body
         specification, :class:`HasRootRegion` a region one) and overridden by types
         whose geometry takes further parameters, such as a handle's ``thickness`` or a
         case's ``wall_thickness``. Those parameters live here and nowhere else, so a
         type's geometry is described in a single place.
+
+        .. warning:: The result carries no annotation. Spawning it directly puts a bare
+            body or region into the world; pass it to
+            :meth:`get_annotation_specification` to obtain the annotation.
 
         :param name: The name of entities created from the specification. ``None``
             leaves naming to the spawning annotation, which overrides it with its own
@@ -188,28 +220,28 @@ class HasRootKinematicStructureEntity(
         """
 
     @classmethod
-    def get_specification(
+    def get_annotation_specification(
         cls,
         name: str,
         root_specification: KinematicStructureEntitySpecification,
         *,
-        parent_connection_specification: Optional[ConnectionSpecification] = None,
-        annotation_kwargs: Optional[dict] = None,
-        part_specifications: Optional[dict] = None,
+        parent_connection_specification: ConnectionSpecification | None = None,
+        annotation_kwargs: dict | None = None,
+        part_specifications: dict | None = None,
     ) -> SemanticAnnotationWithRootSpecification[Self]:
         """
-        Build the annotation specification around a given root entity specification.
+        Wrap a root entity specification, typically from
+        :meth:`get_default_root_kinematic_structure_entity_specification`, into the spawnable annotation
+        specification.
 
-        The root geometry is always supplied by the caller, typically built with this
-        type's own :meth:`get_default_root_specification`. That builder owns every
+        The root geometry is always supplied by the caller. That builder owns every
         geometry parameter (a scale, a handle's ``thickness``, a case's
         ``wall_thickness``), so geometry is described in exactly one place.
 
         :param name: The name of the annotation and its root entity.
         :param root_specification: The specification of the annotation's root entity.
         :param parent_connection_specification: Connection attaching the root to its
-            parent. When omitted, :meth:`parent_connection_specification` supplies this
-            type's default.
+            parent. When omitted, the root is fixed to its parent.
         :param annotation_kwargs: Inert keyword arguments for the annotation
             constructor.
         :param part_specifications: Nested annotation parts keyed by part-whole
@@ -232,7 +264,7 @@ class HasRootKinematicStructureEntity(
 
     @staticmethod
     def _to_part_bindings(
-        part_specifications: Optional[dict],
+        part_specifications: dict | None,
     ) -> list[PartSpecificationBinding]:
         """
         Convert the keyword-friendly mapping of parts into the bindings the
@@ -260,9 +292,9 @@ class HasRootKinematicStructureEntity(
         """
         Realize the relationship between this annotation (as a part) and the
         ``main_has_root_body_annotation`` (the whole) in the kinematic structure. The
-        default is to become a kinematic child of the whole; parts with a different
-        strategy (e.g. mechanical joints that re-parent the whole, apertures that cut
-        it) override this.
+        default is to become a kinematic child of the whole, keeping the connection
+        the part hangs from; parts with a different strategy (e.g. apertures that cut
+        the whole) override this.
 
         :param main_has_root_body_annotation: The annotation (the whole) this one is
             being added to as a part.
@@ -282,7 +314,7 @@ class HasRootKinematicStructureEntity(
         return self._world.get_connections_of_branch(self.root)
 
     def _kinematic_structure_entities(
-        self, visited: Set[int]
+        self, visited: set[int]
     ) -> list[KinematicStructureEntity]:
         if id(self) in visited:
             return []
@@ -290,11 +322,8 @@ class HasRootKinematicStructureEntity(
         return self._world.get_kinematic_structure_entities_of_branch(self.root)
 
 
-TBody = TypeVar("TBody", bound=Body)
-
-
 @dataclass(eq=False)
-class HasRootBody(HasRootKinematicStructureEntity[TBody]):
+class HasRootBody(HasRootKinematicStructureEntity[Body], HasMaterialElasticity, Mixin):
     """
     Abstract base class for all objects which have a unambiguous root reference frame.
 
@@ -308,9 +337,9 @@ class HasRootBody(HasRootKinematicStructureEntity[TBody]):
         cls,
         name: str,
         world: World,
-        world_root_T_self: Optional[HomogeneousTransformationMatrix] = None,
-        parent_connection_specification: Optional[ConnectionSpecification] = None,
-        scale: Optional[Scale] = None,
+        world_root_T_self: HomogeneousTransformationMatrix | None = None,
+        parent_connection_specification: ConnectionSpecification | None = None,
+        scale: Scale | None = None,
     ) -> Self:
         """
         Create a new semantic annotation with a new body in the given world.
@@ -319,23 +348,23 @@ class HasRootBody(HasRootKinematicStructureEntity[TBody]):
         :param world: The world to add the annotation and body to.
         :param world_root_T_self: The initial pose of the body in the world root frame.
         :param parent_connection_specification: Connection attaching the body to the
-            world root. When omitted, this type's default parent connection applies.
+            world root. When omitted, the entity is fixed to the world root.
         :param scale: The scale used to generate the geometry of the body. When omitted,
             the type's default geometry scale applies.
         :return: The created semantic annotation instance.
         """
-        return cls.get_specification(
+        return cls.get_annotation_specification(
             name,
-            cls.get_default_root_specification(scale=scale),
+            cls.get_default_root_kinematic_structure_entity_specification(scale=scale),
             parent_connection_specification=parent_connection_specification,
         ).spawn(world, parent_T_self=world_root_T_self)
 
     @classmethod
-    def get_default_root_specification(
+    def get_default_root_kinematic_structure_entity_specification(
         cls,
         name: str | None = None,
-        scale: Optional[Scale] = None,
-        connection_specification: Optional[ConnectionSpecification] = None,
+        scale: Scale | None = None,
+        connection_specification: ConnectionSpecification | None = None,
     ) -> BodySpecification:
         """
         Build the default body specification whose geometry matches what
@@ -343,6 +372,10 @@ class HasRootBody(HasRootKinematicStructureEntity[TBody]):
 
         This is the geometry-extraction counterpart of the factory: instead of
         mutating a world, it returns a reusable, world-independent specification.
+
+        .. warning:: The result carries no annotation. Spawning it directly puts a bare
+            body into the world; pass it to :meth:`get_annotation_specification` to
+            obtain the annotation.
 
         :param name: The name of bodies created from the specification. ``None`` leaves
             naming to the spawning annotation, which overrides it with its own name.
@@ -363,11 +396,155 @@ class HasRootBody(HasRootKinematicStructureEntity[TBody]):
         )
 
 
-TRegion = TypeVar("TRegion", bound=Region)
+@dataclass(eq=False)
+class IsGraspable(HasRootBody, Mixin):
+    """
+    A mixin class for semantic annotations that state where they may be grasped, by
+    their :attr:`grasp_strategy`, and offer grasp candidates.
+    """
+
+    grasp_candidate_count: int = field(default=12, kw_only=True)
+    """
+    How many grasp candidates the annotation offers.
+    """
+
+    @classproperty
+    def grasp_strategy(cls) -> GraspStrategy:
+        """
+        :return: Where the annotation may be grasped.
+        """
+        return GraspFromAnySide()
+
+    def grasp_candidates(
+        self,
+        model_registry: ModelRegistry | None = None,
+        result_pattern: Callable[[], Match[GraspResult]] | None = None,
+    ) -> list[GraspCandidate]:
+        """
+        The grasps this annotation offers, in no particular order: those of its
+        :meth:`grasped_part` when it is grasped at one of its parts; otherwise
+        :meth:`drawn_grasp_candidates`, or the :meth:`default_grasp_candidates` while no
+        model is given.
+
+        :param model_registry: Answers the statement of where the object may be grasped.
+        :param result_pattern: Builds the pattern of the result the grasps asked of
+            ``model_registry`` are to have had, such as
+            :meth:`~semantic_digital_twin.grasping.object_relative_grasp.GraspResult.lifting_pattern`;
+            any result when ``None``.
+        """
+        part = self.grasped_part()
+        if part is not self:
+            return part.grasp_candidates(model_registry, result_pattern)
+        if model_registry is None:
+            return self.default_grasp_candidates()
+        return self.drawn_grasp_candidates(model_registry, result_pattern)
+
+    def default_grasp_candidates(self) -> list[GraspCandidate]:
+        """
+        :return: The grasps offered while no model is given: the object at its own
+            origin, approached from evenly spaced yaws about its
+            z-axis, which needs no knowledge of its shape.
+        """
+        return [
+            GraspCandidate(
+                self,
+                Pose(
+                    orientation=RotationMatrix.from_rpy(yaw=yaw).quaternion,
+                    reference_frame=self.root,
+                ),
+            )
+            for yaw in np.linspace(
+                0, 2 * np.pi, self.grasp_candidate_count, endpoint=False
+            )
+        ]
+
+    def drawn_grasp_candidates(
+        self,
+        model_registry: ModelRegistry | None = None,
+        result_pattern: Callable[[], Match[GraspResult]] | None = None,
+    ) -> list[GraspCandidate]:
+        """
+        :param model_registry: Answers the statement of :attr:`grasp_strategy`;
+            ``None`` draws uniformly from what it allows.
+        :param result_pattern: Builds the pattern of the result the grasps are to have
+            had; any result when ``None``.
+        :return: Grasps drawn from the statement of :attr:`grasp_strategy` that reach the
+            surface of the object, at most :attr:`grasp_candidate_count` of them.
+        """
+        grasps = draw_grasps(
+            self.grasp_strategy.statement(self, result_pattern),
+            self.grasp_candidate_count,
+            model_registry,
+        )
+        return [
+            grasp.grasp_candidate(graspable=self)
+            for grasp in grasps
+            if grasp.reaches_surface_of(graspable=self)
+        ]
+
+    def grasp_surface(self) -> trimesh.Trimesh:
+        """
+        :return: The surface that grasps are placed on, in the root body's frame:
+            that of every body the annotation references, its parts included, each as
+            what it looks like, or else what it collides as.
+        :raises NoGraspGeometry: If none of the bodies has either.
+        """
+        surfaces = []
+        for body in self._distinct_bodies():
+            shapes = body.visual or body.collision
+            if not shapes:
+                continue
+            surface = shapes.combined_mesh
+            if body is not self.root:
+                surface.apply_transform(
+                    self._world.compute_forward_kinematics_np(self.root, body)
+                )
+            surfaces.append(surface)
+        if not surfaces:
+            raise NoGraspGeometry(self)
+        return trimesh.util.concatenate(surfaces)
+
+    def grasp_axis(self) -> LineSegment3:
+        """
+        :return: The axis an elongated object is grasped around, in the root body's
+            frame: through the centre of the bounding box of :meth:`grasp_surface`,
+            along its longest extent, from its lower to its upper end.
+        :raises NoGraspGeometry: If the object has no grasp surface.
+        """
+        lowest, highest = self.grasp_surface().bounds
+        axis_index = int(np.argmax(highest - lowest))
+        start, end = (lowest + highest) / 2, (lowest + highest) / 2
+        start[axis_index], end[axis_index] = lowest[axis_index], highest[axis_index]
+        return LineSegment3(
+            start=Point3.from_iterable(start, reference_frame=self.root),
+            end=Point3.from_iterable(end, reference_frame=self.root),
+        )
+
+    def grasped_part(self) -> IsGraspable:
+        """
+        :return: The annotation whose surface the object is grasped at; the object
+            itself unless one of its parts is grasped instead.
+        """
+        return self
 
 
 @dataclass(eq=False)
-class HasRootRegion(HasRootKinematicStructureEntity[TRegion]):
+class HasDrawnGraspsByDefault(IsGraspable, Mixin):
+    """
+    A mixin class for semantic annotations whose shape is known well enough that, while
+    no model is given, their grasps are drawn uniformly from where their
+    :attr:`grasp_strategy` allows instead of taken at their origin.
+    """
+
+    def default_grasp_candidates(self) -> list[GraspCandidate]:
+        """
+        :return: Grasps drawn uniformly from where :attr:`grasp_strategy` allows.
+        """
+        return self.drawn_grasp_candidates()
+
+
+@dataclass(eq=False)
+class HasRootRegion(HasRootKinematicStructureEntity[Region], Mixin):
     """
     A mixin class for semantic annotations that have a region.
     """
@@ -377,9 +554,9 @@ class HasRootRegion(HasRootKinematicStructureEntity[TRegion]):
         cls,
         name: str,
         world: World,
-        world_root_T_self: Optional[HomogeneousTransformationMatrix] = None,
-        parent_connection_specification: Optional[ConnectionSpecification] = None,
-        scale: Optional[Scale] = None,
+        world_root_T_self: HomogeneousTransformationMatrix | None = None,
+        parent_connection_specification: ConnectionSpecification | None = None,
+        scale: Scale | None = None,
     ) -> Self:
         """
         Create a new semantic annotation with a new region in the given world.
@@ -389,26 +566,30 @@ class HasRootRegion(HasRootKinematicStructureEntity[TRegion]):
         :param world_root_T_self: The initial pose of the region in the world root
             frame.
         :param parent_connection_specification: Connection attaching the region to the
-            world root. When omitted, this type's default parent connection applies.
+            world root. When omitted, the entity is fixed to the world root.
         :param scale: The scale used to generate the region area geometry.
         :return: The created semantic annotation instance.
         """
-        return cls.get_specification(
+        return cls.get_annotation_specification(
             name,
-            cls.get_default_root_specification(scale=scale),
+            cls.get_default_root_kinematic_structure_entity_specification(scale=scale),
             parent_connection_specification=parent_connection_specification,
         ).spawn(world, parent_T_self=world_root_T_self)
 
     @classmethod
-    def get_default_root_specification(
+    def get_default_root_kinematic_structure_entity_specification(
         cls,
         name: str | None = None,
-        scale: Optional[Scale] = None,
-        connection_specification: Optional[ConnectionSpecification] = None,
+        scale: Scale | None = None,
+        connection_specification: ConnectionSpecification | None = None,
     ) -> RegionSpecification:
         """
         Build the default region specification whose geometry matches what
         :meth:`create_with_new_region_in_world` generates.
+
+        .. warning:: The result carries no annotation. Spawning it directly puts a bare
+            region into the world; pass it to :meth:`get_annotation_specification` to
+            obtain the annotation.
 
         :param name: The name of regions created from the specification. ``None`` leaves
             naming to the spawning annotation, which overrides it with its own name.
@@ -430,207 +611,78 @@ class HasRootRegion(HasRootKinematicStructureEntity[TRegion]):
 
 
 @dataclass(eq=False)
-class PartWholeRelationship(HasRootKinematicStructureEntity):
+class HasMovableJoint(HasRootBody, Mixin, ABC):
     """
-    Base for annotations that have structural *parts* (the part-whole relation).
-
-    Each part mixin (``HasHandle``, ``HasDoors``, ...) declares a typed part-whole relationship
-    field. The unified :meth:`add` routes a part to the field whose element type matches it and lets
-    the part mount itself (:meth:`HasRootKinematicStructureEntity._mount_strategy`).
+    A mixin class for semantic annotations whose root moves relative to its parent, such
+    as a door on its hinge or a drawer on its rails.
     """
 
-    @synchronized_attribute_modification
-    def add(
-        self, part: HasRootKinematicStructureEntity, *, field_name: str = ""
-    ) -> None:
+    @property
+    def movable_joint(self) -> ActiveConnection1DOF | None:
         """
-        Add ``part`` as a structural part, routing it to the matching part-whole
-        relationship field by type.
+        The connection the root hangs from, which moves the annotation relative to its
+        parent.
 
-        :param part: The part to add.
-        :param field_name: Optional name of the target part-whole relationship field.
-            When given, only that field is considered (and ``part`` must still match its
-            element type), which resolves the ambiguity when ``type(part)`` matches
-            several fields. When empty (default), the field is resolved by type alone.
-        :raises UnknownPartWholeRelationshipField: If ``field_name`` is given but is not
-            a part-whole relationship field of this annotation.
-        :raises CannotBeAPartOf: If no part-whole relationship field of this annotation
-            accepts ``type(part)``.
-        :raises AmbiguousPart: If ``type(part)`` matches more than one part-whole
-            relationship field.
+        ``None`` while the root cannot move, such as a door fixed to its parent before
+        it is mounted on a hinge.
         """
-        candidate_fields = WrappedClass(type(self)).fields_with_metadata(
-            IsPartWholeRelationship
+        parent_connection = self.root.parent_connection
+        return (
+            parent_connection
+            if isinstance(parent_connection, ActiveConnection1DOF)
+            else None
         )
-        if field_name:
-            named_fields = [
-                wrapped_part_whole_relationship_field
-                for wrapped_part_whole_relationship_field in candidate_fields
-                if wrapped_part_whole_relationship_field.field.name == field_name
-            ]
-            if not named_fields:
-                raise UnknownPartWholeRelationshipField(
-                    type(self),
-                    field_name,
-                    [
-                        wrapped_part_whole_relationship_field.field.name
-                        for wrapped_part_whole_relationship_field in candidate_fields
-                    ],
-                )
-            candidate_fields = named_fields
-        matches = [
-            wrapped_part_whole_relationship_field
-            for wrapped_part_whole_relationship_field in candidate_fields
-            if isinstance(part, wrapped_part_whole_relationship_field.type_endpoint)
-        ]
-        if not matches:
-            raise CannotBeAPartOf(self, part)
-        if len(matches) > 1:
-            raise AmbiguousPart(self, part, [match.field for match in matches])
 
-        [match] = matches
-        part._mount_strategy(self, IsPartWholeRelationship.of_wrapped_field(match))
-        if match.is_many_to_many_relationship:
-            getattr(self, match.field.name).append(part)
-        else:
-            setattr(self, match.field.name, part)
-
-
-@dataclass(eq=False)
-class HasApertures(HasRootBody, PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have apertures.
-
-    An aperture is an opening through this annotation's material, so mounting one
-    removes its volume from the annotation's collision and visual geometry.
-    """
-
-    apertures: List[Aperture] = field(
-        default_factory=list,
-        hash=False,
-        kw_only=True,
-        metadata=IsPartWholeRelationship(
-            removes_part_geometry_from_whole=True
-        ).as_dict(),
-    )
-    """
-    The apertures of the semantic annotation.
-    """
-
-
-@dataclass(eq=False)
-class HasMechanicalJoint(HasRootBody, PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have mechanical joints.
-    """
-
-    mechanical_joint: Optional[MechanicalJoint] = field(
-        default=None,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The mechanical joint of the semantic annotation.
-    """
-
-    def _kinematic_structure_entities(
-        self, visited: Set[int]
-    ) -> list[KinematicStructureEntity]:
-        if id(self) in visited:
-            return []
-        visited.add(id(self))
-        kinematic_structure_entities = (
-            self._world.get_kinematic_structure_entities_of_branch(self.root)
+    @property
+    def opening_ratio(self) -> float:
+        """
+        How far the root stands along the travel of :attr:`movable_joint`: ``0`` at its
+        lower limit, where a door or drawer stands closed, and ``1`` at its upper limit.
+        """
+        if self.movable_joint is None:
+            raise MissingMovableJointError(self)
+        limits = self.movable_joint.dof.limits
+        return (self.movable_joint.position - limits.lower.position) / (
+            limits.upper.position - limits.lower.position
         )
-        if self.mechanical_joint is not None:
-            kinematic_structure_entities.append(self.mechanical_joint.root)
-        return kinematic_structure_entities
 
+    @abstractmethod
+    def calculate_self_T_movable_joint(
+        self, axis: Vector3
+    ) -> HomogeneousTransformationMatrix:
+        """
+        Calculate where the joint that moves this annotation sits, relative to its root.
 
-@dataclass(eq=False)
-class HasDrawers(PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have drawers.
-    """
+        :param axis: The axis the joint moves along or about, in the root frame.
+        :return: The pose of the joint frame in the root frame.
+        """
 
-    drawers: List[Drawer] = field(
-        default_factory=list,
-        hash=False,
-        kw_only=True,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The drawers of the semantic annotation.
-    """
+    def mount_on_movable_joint(
+        self, connection_specification: ScrewAxisConnectionSpecification
+    ) -> ScrewAxisConnection:
+        """
+        Replace the connection the root hangs from with one built from
+        ``connection_specification``, placed where
+        :meth:`calculate_self_T_movable_joint` puts the joint, keeping the annotation
+        where it is.
 
-
-@dataclass(eq=False)
-class HasDoors(PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have doors.
-    """
-
-    doors: List[Door] = field(
-        default_factory=list,
-        hash=False,
-        kw_only=True,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The doors of the semantic annotation.
-    """
-
-
-@dataclass(eq=False)
-class HasHandle(HasRootBody, PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have a handle.
-    """
-
-    handle: Optional[Handle] = field(
-        default=None,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The handle of the semantic annotation.
-    """
+        :param connection_specification: The joint to mount on. Its own
+            ``connection_T_child`` is ignored, and the specification is left unchanged.
+        :return: The connection the root now hangs from.
+        """
+        placed_specification = dataclasses.replace(
+            connection_specification,
+            connection_T_child=self.calculate_self_T_movable_joint(
+                connection_specification.screw_axis.unit_direction
+            ).inverse(),
+        )
+        return placed_specification.reconnect(self._world, self.root)
 
 
 THasRootBody = TypeVar("THasRootBody", bound=HasRootBody)
 """
 A type variable for HasRootBody.
 """
-
-
-@dataclass(eq=False)
-class HasLegs(PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have legs.
-    """
-
-    legs: List[Leg] = field(
-        default_factory=list,
-        hash=False,
-        kw_only=True,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The legs of the semantic annotation.
-    """
-
-
-@dataclass(eq=False)
-class HasSink(PartWholeRelationship):
-    """
-    A mixin class for semantic annotations that have a sink.
-    """
-
-    sink: Optional[Sink] = field(
-        default=None,
-        metadata=IsPartWholeRelationship().as_dict(),
-    )
-    """
-    The sink of the semantic annotation.
-    """
 
 
 @dataclass(eq=False)
@@ -642,7 +694,7 @@ class IsStorageSpace(HasRootBody, Generic[THasRootBody], SubClassSafeGeneric):
     with the table when it is moved.
     """
 
-    objects: List[THasRootBody] = field(default_factory=list, hash=False, kw_only=True)
+    objects: list[THasRootBody] = field(default_factory=list, hash=False, kw_only=True)
     """
     The occupants currently contained in/on this annotation.
     """
@@ -655,8 +707,8 @@ class IsStorageSpace(HasRootBody, Generic[THasRootBody], SubClassSafeGeneric):
         self.objects.append(object)
 
     def get_objects_of_type(
-        self, object_type: Type[SemanticAnnotation]
-    ) -> List[HasRootBody]:
+        self, object_type: type[SemanticAnnotation]
+    ) -> list[HasRootBody]:
         """
         Returns all objects of a given type in the semantic annotation.
 
@@ -672,7 +724,7 @@ class IsStorageSpace(HasRootBody, Generic[THasRootBody], SubClassSafeGeneric):
 
 
 @dataclass(eq=False)
-class HasSupportingSurface(IsStorageSpace):
+class HasSupportingSurface(IsStorageSpace, Mixin):
     """
     A semantic annotation that represents a supporting surface.
     """
@@ -687,7 +739,7 @@ class HasSupportingSurface(IsStorageSpace):
         upward_threshold: float = 0.95,
         clearance_threshold: float = 0.5,
         min_surface_area: float = 0.0225,  # 15cm x 15cm
-    ) -> Optional[Region]:
+    ) -> Region | None:
         """
         Calculate the supporting surface region for the semantic annotation, add it to
         the world, and set it as the supporting surface of self.
@@ -749,6 +801,10 @@ class HasSupportingSurface(IsStorageSpace):
         candidates_filtered = candidates.submesh([clear_mask], append=True)
 
         # --- Build the region ---
+        # The region is placed where the surface was found, relative to the root's
+        # origin, so that it lies on top of the root wherever that origin is
+        vertices = candidates_filtered.vertices
+        self_P_supporting_surface = vertices.mean(axis=0)
         points_3d = [
             Point3(
                 x,
@@ -756,7 +812,7 @@ class HasSupportingSurface(IsStorageSpace):
                 z,
                 reference_frame=self.root,
             )
-            for x, y, z in candidates_filtered.vertices
+            for x, y, z in vertices - self_P_supporting_surface
         ]
         supporting_surface = Region.from_3d_points(
             name=PrefixedName(
@@ -766,12 +822,12 @@ class HasSupportingSurface(IsStorageSpace):
             points_3d=points_3d,
         )
 
-        supporting_surface_z_position = self.root.collision.scale.z / 2
+        x, y, z = self_P_supporting_surface
         self_C_supporting_surface = FixedConnection(
             parent=self.root,
             child=supporting_surface,
             parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
-                z=supporting_surface_z_position, reference_frame=self.root
+                x=x, y=y, z=z, reference_frame=self.root
             ),
         )
         self._world.add_region(supporting_surface)
@@ -789,9 +845,9 @@ class HasSupportingSurface(IsStorageSpace):
         """
         bodies = variable_from(self._world.bodies_with_collision)
         body = entity(bodies).where(
-            is_supported_by(
-                supported_body=bodies,
-                supporting_body=self.root,
+            SupportedBy(
+                supported=bodies,
+                supporting=self.root,
             )
         )
         objects = an(
@@ -815,10 +871,10 @@ class HasSupportingSurface(IsStorageSpace):
 
     def sample_points_from_surface(
         self,
-        body_to_sample_for: Optional[HasRootBody] = None,
-        category_of_interest: Optional[Type[SemanticAnnotation]] = None,
+        body_to_sample_for: HasRootBody | None = None,
+        category_of_interest: type[SemanticAnnotation] | None = None,
         amount: int = 100,
-    ) -> List[Point3]:
+    ) -> list[Point3]:
         """
         Samples points from a surface around the semantic annotation.
 
@@ -863,7 +919,9 @@ class HasSupportingSurface(IsStorageSpace):
             return []
 
         samples = surface_circuit.sample(amount)
-        samples = samples[np.argsort(surface_circuit.log_likelihood(samples))[::-1]]
+        samples = samples[
+            np.argsort(surface_circuit.log_likelihood(events=samples))[::-1]
+        ]
         samples = np.concatenate((samples, z_coordinate), axis=1)
 
         if category_of_interest:
@@ -874,7 +932,7 @@ class HasSupportingSurface(IsStorageSpace):
 
     def _build_surface_sampler(
         self,
-        category_of_interest: Optional[Type[SemanticAnnotation]] = None,
+        category_of_interest: type[SemanticAnnotation] | None = None,
         object_bloat: float = 0.1,
     ):
         """
@@ -915,23 +973,23 @@ class HasSupportingSurface(IsStorageSpace):
         area_of_self.transform_all_shapes_to_own_frame()
         event = area_of_self.event
 
-        event_2d = event.marginal(SpatialVariables.xy)
+        event_2d = event.marginal(variables=SpatialVariables.xy)
         for obj in self.objects:
             bounding_box = obj.root.collision.as_bounding_box_collection_in_frame(
                 self.supporting_surface
             ).bounding_box()
             bounding_box.enlarge_all(object_bloat)
             object_event = bounding_box.simple_event.as_composite_set()
-            object_event_2d = object_event.marginal(SpatialVariables.xy)
+            object_event_2d = object_event.marginal(variables=SpatialVariables.xy)
             event_2d = event_2d - object_event_2d
         return event_2d
 
     def _2d_gaussian_sampler_from_2d_sample_space(
         self,
-        objects_of_interest: List[HasRootBody],
+        objects_of_interest: list[HasRootBody],
         variance: float,
         sample_space: Event,
-    ) -> Optional[ProbabilisticCircuit]:
+    ) -> ProbabilisticCircuit | None:
         """
         Create a Gaussian mixture model from a list of points, truncated by an event.
 
@@ -947,14 +1005,14 @@ class HasSupportingSurface(IsStorageSpace):
             objects_of_interest=objects_of_interest,
             variance=variance,
         )
-        sample_space.fill_missing_variables(surface_circuit.variables)
+        sample_space.fill_missing_variables(variables=surface_circuit.variables)
         surface_circuit.log_truncated_in_place(sample_space)
 
         return surface_circuit
 
     def _untruncated_2d_gaussian_sampler(
         self,
-        objects_of_interest: List[HasRootBody],
+        objects_of_interest: list[HasRootBody],
         variance: float,
     ) -> ProbabilisticCircuit:
         """
@@ -969,7 +1027,7 @@ class HasSupportingSurface(IsStorageSpace):
 
         objects_of_interest_variable = Symbolic(
             name="objects_of_interest",
-            domain=EventSet.from_iterable(objects_of_interest),
+            domain=EventSet.from_iterable(iterable=objects_of_interest),
         )
 
         for object_of_interest in objects_of_interest:
@@ -1001,15 +1059,145 @@ class HasSupportingSurface(IsStorageSpace):
 
         return surface_circuit
 
+    def spawn_bounding_boxes_as_region(
+        self,
+        boxes: BoundingBoxCollection[VolumetricBoundingBox, Point3],
+        name: PrefixedName | None = None,
+        color: Color | None = None,
+    ) -> Region:
+        """
+        Spawn a collection of bounding boxes as a region, connected to this
+        annotation's root with a fixed connection.
+
+        :param boxes: The bounding boxes to spawn, e.g. the free space of a graph of
+            convex sets.
+        :param name: The name of the region. Defaults to "region".
+        :param color: The color of the region. Defaults to a translucent green.
+        :return: The region.
+        """
+        if name is None:
+            name = PrefixedName("region")
+        if color is None:
+            color = Color.from_rgba(red=0.5, green=1.0, blue=0.5, opacity=0.5)
+
+        shapes = boxes.as_shapes()
+        shapes.dye_shapes(color)
+        region = Region.from_shape_collection(name, shapes)
+
+        with self._world.modify_world():
+            self._world.add_region(region)
+            self._world.add_connection(FixedConnection(parent=self.root, child=region))
+        return region
+
+    def planar_free_space(
+        self,
+        max_height: float = 2.0,
+        tolerance: float = 0.001,
+        bloat_obstacles: float = 0.0,
+        bloat_walls: float = 0.0,
+        semantic_wall_annotation: Wall | None = None,
+        obstacle_height_clearance: float = 0.01,
+    ) -> PlanarGraphOfBoundingBoxes:
+        """
+        Build a graph of the free space above this supporting surface, from the
+        surface's own top up to ``max_height``.
+
+        The search space is derived from :attr:`supporting_surface`'s own area -- its
+        x,y extent bounds the navigable region, and the height range determines which
+        obstacles in the world count as blocking.
+
+        ..warning:: Calling this method when :attr:`supporting_surface` is None will
+            cause the method to calculate the surface and add it to the world, resulting
+            in model updates being published if the synchronizer is running.
+
+        :param max_height: The height of the free space above the surface.
+        :param tolerance: The tolerance for the intersection when calculating the
+            connectivity.
+        :param bloat_obstacles: The amount to bloat the obstacles.
+        :param bloat_walls: The amount to bloat wall obstacles.
+        :param semantic_wall_annotation: An optional wall annotation to be considered
+            as an obstacle.
+        :param obstacle_height_clearance: The amount every obstacle bounding box gets
+            expanded by in z, regardless of ``bloat_obstacles``/``bloat_walls``. The
+            search space starts comfortably above that many times over above the
+            surface's own top, so the surface's own body never registers as an
+            obstacle to the free space built over it.
+        :raises NoSupportingSurfaceError: If no surface is attached and none can be
+            derived from this annotation's geometry.
+        :return: The graph of the free space above this surface.
+        """
+        from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+            SemanticEnvironmentAnnotation,
+        )
+        from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import (
+            PlanarGraphOfBoundingBoxes,
+        )
+
+        world = self._world
+        if self.supporting_surface is None:
+            with world.modify_world():
+                if self.calculate_supporting_surface() is None:
+                    raise NoSupportingSurfaceError(self)
+
+        # The surface's own frame lies on its top, so the free space and the paths
+        # through it are expressed relative to what stands on it.
+        origin = HomogeneousTransformationMatrix(
+            reference_frame=self.supporting_surface
+        )
+        surface_box = self.supporting_surface.area.as_bounding_box_collection_at_origin(
+            origin
+        ).bounding_box()
+
+        surface_top = surface_box.max_z + 2 * obstacle_height_clearance
+        search_space = BoundingBoxCollection(
+            [
+                VolumetricBoundingBox(
+                    surface_box.min_x,
+                    surface_box.min_y,
+                    surface_top,
+                    surface_box.max_x,
+                    surface_box.max_y,
+                    surface_top + max_height,
+                    origin,
+                )
+            ],
+            self.supporting_surface,
+        )
+
+        semantic_obstacle_annotation = SemanticEnvironmentAnnotation(
+            root=world.root, _world=world
+        )
+
+        return PlanarGraphOfBoundingBoxes.free_space_from_semantic_annotation(
+            search_space=search_space,
+            semantic_obstacle_annotation=semantic_obstacle_annotation,
+            semantic_wall_annotation=semantic_wall_annotation,
+            tolerance=tolerance,
+            bloat_obstacles=bloat_obstacles,
+            bloat_walls=bloat_walls,
+            obstacle_height_clearance=obstacle_height_clearance,
+        )
+
 
 @dataclass(eq=False)
-class HasCaseAsRootBody(HasSupportingSurface):
+class HasCaseAsRootBody(HasSupportingSurface, Mixin):
     """
     A mixin class for semantic annotations that have a case as root body.
     """
 
     @classproperty
     @abstractmethod
+    def _hole_direction_axis(cls) -> Vector3:
+        """
+        The unit vector along the direction of the physical hole of the geometry, without
+        a reference frame.
+
+        Used to build this type's default geometry before any instance/root body exists to
+        serve as a reference frame. Use :attr:`hole_direction` instead once an instance
+        exists.
+        """
+
+    @property
     def hole_direction(self) -> Vector3:
         """
         The direction of the physical hole of the geometry.
@@ -1018,6 +1206,9 @@ class HasCaseAsRootBody(HasSupportingSurface):
                 ..warning:: This does not describe the axis along, for example, a drawer opens. Its the physical opening where
                 you can put something into the drawer.
         """
+        return Vector3.from_iterable(
+            self._hole_direction_axis.to_np(), reference_frame=self.root
+        )
 
     @classmethod
     def _create_container_event(cls, scale: Scale, wall_thickness: float) -> Event:
@@ -1033,18 +1224,18 @@ class HasCaseAsRootBody(HasSupportingSurface):
             scale.x - wall_thickness,
             scale.y - wall_thickness,
             scale.z - wall_thickness,
-        ).to_simple_event(cls.hole_direction, wall_thickness)
+        ).to_simple_event(cls._hole_direction_axis, wall_thickness)
 
         container_event = outer_box.as_composite_set() - inner_box.as_composite_set()
 
         return container_event
 
     @classmethod
-    def get_default_root_specification(
+    def get_default_root_kinematic_structure_entity_specification(
         cls,
         name: str | None = None,
-        scale: Optional[Scale] = None,
-        connection_specification: Optional[ConnectionSpecification] = None,
+        scale: Scale | None = None,
+        connection_specification: ConnectionSpecification | None = None,
         *,
         wall_thickness: float = 0.01,
     ) -> BodySpecification:

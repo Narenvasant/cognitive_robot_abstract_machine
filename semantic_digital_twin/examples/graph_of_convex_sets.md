@@ -39,14 +39,14 @@ from semantic_digital_twin.world_description.geometry import Box, Scale, Color
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection, BoundingBoxCollection
 from semantic_digital_twin.world_description.world_entity import Body
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from semantic_digital_twin.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
 
 box_world = World()
 
 with box_world.modify_world():
     box = Body(name=PrefixedName("box"), collision=ShapeCollection([Box(scale=Scale(0.5, 0.5, 0.5),
-                                                        color=Color(1., 1., 1., 1.),
+                                                        color=Color.from_rgba(red=1., green=1., blue=1., opacity=1.),
                                                         origin=HomogeneousTransformationMatrix.from_xyz_rpy(0,0,0,0,0,0),)],
                                                         ))
     box_world.add_kinematic_structure_entity(box)
@@ -58,15 +58,15 @@ To visualize the result in a better way, we limit the search space to a finite s
 be unable to fly by constraining the z-axis. Otherwise, he would get the idea to go over the box, which is not a good idea.
 
 ```{code-cell} ipython3
-from random_events.interval import SimpleInterval
-from semantic_digital_twin.world_description.graph_of_convex_sets import GraphOfConvexSets
-from semantic_digital_twin.world_description.geometry import BoundingBox
+from krrood.random_events.interval import SimpleInterval
+from semantic_digital_twin.world_description.graph_of_convex_sets.boxes import VolumetricGraphOfBoundingBoxes
+from semantic_digital_twin.world_description.geometry import VolumetricBoundingBox
 
-search_space = BoundingBoxCollection([BoundingBox(min_x=-1, max_x=1,
+search_space = BoundingBoxCollection([VolumetricBoundingBox(min_x=-1, max_x=1,
                            min_y=-1, max_y=1,
                            min_z=0.1, max_z=0.2, origin=HomogeneousTransformationMatrix(reference_frame=box_world.root))], box_world.root)
                            
-gcs = GraphOfConvexSets.free_space_from_world(box_world, search_space=search_space)
+graph_of_bounding_boxes = VolumetricGraphOfBoundingBoxes.free_space_from_world(world=box_world, search_space=search_space)
 ```
 
 Let's have a look at the free space constructed. We can see that it is a rectangular catwalk around the obstacle.
@@ -76,7 +76,7 @@ import plotly
 plotly.offline.init_notebook_mode()
 import plotly.graph_objects as go
 
-fig = go.Figure(gcs.plot_free_space())
+fig = go.Figure(graph_of_bounding_boxes.plot_free_space())
 fig.show()
 ```
 
@@ -84,38 +84,35 @@ Looking at the connectivity graph, we can see that it is still possible to go fr
 just not directly. Intuitively, we can see that we just have to go around the obstacle.
 
 ```{code-cell} ipython3
-gcs.draw()
+graph_of_bounding_boxes.draw()
 ```
 
 Let's use graph theory to find a path!
 
 ```{code-cell} ipython3
-from semantic_digital_twin.spatial_types import Point3
+from krrood_spatial_math.spatial_types import Point3
 
 start = Point3(-0.75, 0, 0.15, reference_frame=box_world.root)
 goal = Point3(0.75, 0, 0.15, reference_frame=box_world.root)
-path = gcs.path_from_to(start, goal)
+path = graph_of_bounding_boxes.path_from_to(start, goal)
 print("A potential path is", [(point.x, point.y) for point in path])
 ```
 
 This minimal example demonstrates a concept that can be applied to the entire belief state of the robot. Let's load a more complex environment and look at the connectivity of it.
 
 ```{code-cell} ipython3
-import os
-from importlib.resources import files
-from pathlib import Path
 import semantic_digital_twin
 from semantic_digital_twin.adapters.urdf import URDFParser
 
-apartment = os.path.realpath(os.path.join(Path(files("semantic_digital_twin")).parent.parent, "resources", "urdf", "kitchen.urdf"))
+apartment = "package://iai_kitchen/urdf_obj/kitchen_with_walls.urdf"
 
 apartment_parser = URDFParser.from_file(apartment)
-world = apartment_parser.parse()
+world = apartment_parser.create_world()
 
-search_space = BoundingBoxCollection([BoundingBox(min_x=-2, max_x=2,
+search_space = BoundingBoxCollection([VolumetricBoundingBox(min_x=-2, max_x=2,
                            min_y=-2, max_y=2,
                            min_z=0., max_z=2, origin=HomogeneousTransformationMatrix(reference_frame=world.root))], world.root)
-gcs = GraphOfConvexSets.free_space_from_world(world, search_space=search_space)
+graph_of_bounding_boxes = VolumetricGraphOfBoundingBoxes.free_space_from_world(world=world, search_space=search_space)
 ```
 
 We can now see the algebraic representation of the occupied and free space. The free space is the complement of the occupied space.
@@ -126,9 +123,9 @@ from plotly.subplots import make_subplots
 
 fig = make_subplots(rows=1, cols=2,  specs=[[{'type': 'surface'}, {'type': 'surface'}]], subplot_titles=["Occupied Space", "Free Space"])
 
-occupied_traces = gcs.plot_occupied_space()
+occupied_traces = graph_of_bounding_boxes.plot_occupied_space()
 fig.add_traces(occupied_traces, rows=[1 for _ in occupied_traces], cols=[1 for _ in occupied_traces])
-free_traces = gcs.plot_free_space()
+free_traces = graph_of_bounding_boxes.plot_free_space()
 fig.add_traces(free_traces, rows=[1 for _ in free_traces], cols=[2 for _ in free_traces])
 fig.show()
 ```
@@ -136,7 +133,7 @@ fig.show()
 Now let's look at the connectivity of the entire world!
 
 ```{code-cell} ipython3
-gcs.draw()
+graph_of_bounding_boxes.draw()
 ```
 
 We can see that all spaces are somehow reachable from everywhere besides one isolated region! Amazing!
@@ -146,7 +143,7 @@ Finally, let's find a way from here to there:
 ```{code-cell} ipython3
 start = Point3(-0.75, 0, 1.15, reference_frame=world.root)
 goal = Point3(0.75, 0, 1.15, reference_frame=world.root)
-path = gcs.path_from_to(start, goal)
+path = graph_of_bounding_boxes.path_from_to(start, goal)
 print("A potential path is", [(point.x, point.y, point.z) for point in path])
 ```
 

@@ -30,7 +30,7 @@ from typing import Optional
 from krrood.entity_query_language.factories import entity, variable, an, the
 
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from semantic_digital_twin.spatial_types.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.geometry import Cylinder
 from semantic_digital_twin.world_description.world_entity import SemanticAnnotation, Body
@@ -171,7 +171,7 @@ with world.modify_world():
     
 z_offset = bottle_large_cylinder.height / 2.0 + cap_cylinder.height / 2.0
 cap_pose = HomogeneousTransformationMatrix.from_xyz_rpy(
-    z=z_offset
+    z=z_offset, reference_frame=bottle_large_body
 )
 bottle_large_C_cap.origin = cap_pose
 ```

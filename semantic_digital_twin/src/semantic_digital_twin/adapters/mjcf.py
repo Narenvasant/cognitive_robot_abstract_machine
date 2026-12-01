@@ -1,18 +1,29 @@
+"""
+Parsing of MuJoCo MJCF files into a world.
+"""
+
+from __future__ import annotations
+
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, field
+from datetime import timedelta
+from functools import cached_property
 
 import mujoco
 import numpy
 import trimesh
 from scipy.spatial.transform import Rotation
-from typing_extensions import Optional, Dict
+from typing_extensions import Self
 from xml.etree import ElementTree as ET
 
 from semantic_digital_twin.adapters.multi_sim import (
+    ContactCategories,
     MujocoActuator,
     GeomVisibilityAndCollisionType,
     MujocoCamera,
+    MujocoContactDimensionality,
     MujocoEquality,
     MujocoGeom,
     MujocoBody,
@@ -20,26 +31,32 @@ from semantic_digital_twin.adapters.multi_sim import (
     MujocoLight,
     MujocoTendon,
 )
+from semantic_digital_twin.adapters.package_resolver import PackageUriResolver
+from semantic_digital_twin.world_source import WorldModelParser
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import WorldEntityNotFoundError
-from semantic_digital_twin.spatial_types import (
+from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix,
     RotationMatrix,
     Point3,
     Vector3,
 )
-from semantic_digital_twin.spatial_types.derivatives import DerivativeMap
 from semantic_digital_twin.world import World, Body
 from semantic_digital_twin.world_description.connection_properties import JointDynamics
 from semantic_digital_twin.world_description.connections import (
-    RevoluteConnection,
-    PrismaticConnection,
+    ScrewAxisConnection,
     FixedConnection,
     Connection6DoF,
 )
 from semantic_digital_twin.world_description.degree_of_freedom import (
     DegreeOfFreedom,
     DegreeOfFreedomLimits,
+)
+from semantic_digital_twin.world_description.contact import (
+    ContactFriction,
+    ContactImpedance,
+    ContactParameters,
+    ContactStiffness,
 )
 from semantic_digital_twin.world_description.geometry import (
     Box,
@@ -58,13 +75,16 @@ from semantic_digital_twin.world_description.inertial_properties import (
     PrincipalAxes,
 )
 from semantic_digital_twin.world_description.shape_collection import ShapeCollection
-from semantic_digital_twin.world_description.world_entity import Actuator
+from semantic_digital_twin.world_description.world_entity import (
+    Actuator,
+    GravityCompensation,
+)
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
-class MJCFParser:
+class MJCFParser(WorldModelParser):
     """
     Class to parse an MJCF file and convert it into a World object.
     """
@@ -74,43 +94,112 @@ class MJCFParser:
     The file path of the scene.
     """
 
-    mimic_joints: Dict[str, str] = field(default_factory=dict)
+    mimic_joints: dict[str, str] = field(default_factory=dict)
     """
     A dictionary mapping joint names to the names of the joints they mimic.
     """
 
-    prefix: Optional[str] = None
+    prefix: str | None = None
     """
     The prefix for every name used in this world.
     """
 
-    def __post_init__(self):
+    default_joint_velocity_limit: float = 1.0
+    """
+    Velocity magnitude every limited joint is parsed with, in radian or meter per
+    second.
+
+    MJCF describes no velocity limit on a joint, so one is supplied here, applied
+    symmetrically about zero the way :mod:`semantic_digital_twin.adapters.urdf` reads
+    the URDF limit.
+    """
+
+    def __post_init__(self) -> None:
+        """
+        Resolves the package URIs of the file and its meshes and loads the MuJoCo spec.
+        """
+        package_uri_resolver = PackageUriResolver()
+        if package_uri_resolver.supports(self.file_path):
+            self.file_path = package_uri_resolver.resolve(self.file_path)
         if self.prefix is None:
             self.prefix = os.path.basename(self.file_path).split(".")[0]
         self.spec: mujoco.MjSpec = mujoco.MjSpec.from_file(self.file_path)
-        self.tree = ET.fromstring(self.spec.to_xml())
-        self.world = World()
+        for mesh in self.spec.meshes:
+            # MuJoCo 4 shortens the ``//`` of a ``package://`` URI in a file path to ``/``.
+            if mesh.file.startswith("package:/"):
+                mesh.file = package_uri_resolver.resolve(
+                    "package://" + mesh.file.removeprefix("package:").lstrip("/")
+                )
+
+    @cached_property
+    def resolved_document(self) -> ET.Element:
+        """
+        The scene's XML document with its includes and defaults resolved, as MuJoCo
+        writes it back out.
+
+        .. warning:: Building it compiles the whole scene, loading every mesh and
+            texture the scene refers to.
+        """
+        return ET.fromstring(self.spec.to_xml())
 
     @classmethod
-    def from_xml_string(cls, xml_string: str) -> "MJCFParser":
-        file_path = "/tmp/scene.xml"
-        with open(file_path, "w") as f:
+    def from_file(
+        cls,
+        file_path: str,
+        prefix: str | None = None,
+        mimic_joints: dict[str, str] | None = None,
+        use_visual_as_collision_backup: bool = False,
+    ) -> Self:
+        """
+        Creates a parser for a scene file.
+
+        :param file_path: The path of the file to parse.
+        :param prefix: The prefix for every name used in this world.
+        :param mimic_joints: A mapping of joint names to the names of the joints they
+            mimic.
+        :param use_visual_as_collision_backup: Whether a body with no geom that takes
+            part in contact collides with the geoms it does have.
+        :return: A parser for the world described by that file.
+        """
+        return cls(
+            file_path=file_path,
+            mimic_joints=mimic_joints or {},
+            prefix=prefix,
+            use_visual_as_collision_backup=use_visual_as_collision_backup,
+        )
+
+    @classmethod
+    def from_xml_string(
+        cls, xml_string: str, use_visual_as_collision_backup: bool = False
+    ) -> Self:
+        """
+        Creates a parser for a scene held in memory, by way of a temporary file.
+
+        :param xml_string: The MJCF document to parse.
+        :param use_visual_as_collision_backup: Whether a body with no geom that takes
+            part in contact collides with the geoms it does have.
+        :return: A parser for the world described by that document.
+        """
+        # A file of its own, so that parsers created at the same time, e.g. by parallel
+        # test workers, never overwrite each other's scene.
+        file_descriptor, file_path = tempfile.mkstemp(prefix="scene_", suffix=".xml")
+        with os.fdopen(file_descriptor, "w") as f:
             f.write(xml_string)
-        return cls(file_path)
+        return cls(
+            file_path, use_visual_as_collision_backup=use_visual_as_collision_backup
+        )
 
-    def parse(self) -> World:
-        """
-        Parse the MJCF file and convert it into a World object.
-
-        :return: The World object representing the MJCF scene.
-        """
+    def create_world(self) -> World:
+        self.world = World()
         worldbody: mujoco.MjsBody = self.spec.worldbody
+        self._name_unnamed_bodies()
         with self.world.modify_world():
             self.parse_equalities()
             self.parse_tendons()
 
             root = Body(name=PrefixedName(worldbody.name))
             self.world.add_body(root)
+            self._apply_geoms_to_body(mujoco_body=worldbody, body=root)
 
             for mujoco_body in worldbody.bodies:
                 self.parse_body(mujoco_body=mujoco_body)
@@ -129,6 +218,118 @@ class MJCFParser:
 
         return self.world
 
+    def _name_unnamed_bodies(self) -> None:
+        """
+        Name every unnamed body of the scene after its parent, uniquely, since the world
+        tells its bodies apart by name.
+        """
+        taken = {mujoco_body.name for mujoco_body in self.spec.bodies}
+        for mujoco_body in self.spec.bodies[1:]:
+            if mujoco_body.name:
+                continue
+            index = 0
+            while f"{mujoco_body.parent.name}_body_{index}" in taken:
+                index += 1
+            mujoco_body.name = f"{mujoco_body.parent.name}_body_{index}"
+            taken.add(mujoco_body.name)
+
+    @staticmethod
+    def _compose_frame_chain(
+        entity: mujoco.MjsBody | mujoco.MjsGeom,
+    ) -> HomogeneousTransformationMatrix:
+        """
+        Compose the transform from the entity's enclosing body down through any nested
+        MJCF ``<frame>`` wrappers to the entity's own local frame.
+
+        MJCF ``<frame>`` elements add an extra coordinate system between a body
+        and its children without creating a new body. ``mujoco.MjSpec`` preserves
+        them: ``geom.frame`` / ``body.frame`` is the immediate parent frame (or
+        ``None``), and ``geom.pos`` / ``body.pos`` are expressed relative to that
+        frame. The returned matrix is therefore ``body_T_leafFrame`` (identity if
+        the entity is not inside any frame).
+
+        MuJoCo folds frames into their children while compiling, so this composition is
+        only needed because the parser reads the editable ``MjSpec`` rather than the
+        compiled ``MjModel``.
+        """
+        chain = []
+        frame = entity.frame
+        while frame is not None:
+            chain.append(frame)
+            frame = frame.frame
+        result = HomogeneousTransformationMatrix()
+        for frame in reversed(chain):
+            frame_quat = numpy.asarray(frame.quat, dtype=float)
+            frame_quat = frame_quat / numpy.linalg.norm(frame_quat)
+            frame_transform = HomogeneousTransformationMatrix.from_xyz_quaternion(
+                pos_x=frame.pos[0],
+                pos_y=frame.pos[1],
+                pos_z=frame.pos[2],
+                quat_w=frame_quat[0],
+                quat_x=frame_quat[1],
+                quat_y=frame_quat[2],
+                quat_z=frame_quat[3],
+            )
+            result = result @ frame_transform
+        return result
+
+    def _apply_geoms_to_body(self, mujoco_body: mujoco.MjsBody, body: Body) -> None:
+        """
+        Parse geoms of a Mujoco body and attach them as visual/collision shapes to a
+        Body.
+
+        A body counts as having no collision geometry when every one of its geoms is
+        excluded from contact through ``contype=0`` and ``conaffinity=0``, which is when
+        :attr:`use_visual_as_collision_backup` lets those geoms collide instead.
+
+        :param mujoco_body: The Mujoco body whose geoms to parse.
+        :param body: The semdt Body to attach the shapes to.
+        """
+        visuals = []
+        contact_shapes = []
+        contact_excluded_shapes = []
+        for mujoco_geom in mujoco_body.geoms:
+            shape = self.parse_geom(mujoco_geom=mujoco_geom)
+            shape.origin.reference_frame = body
+            shape.add_simulator_property(
+                ContactParameters(
+                    friction=MujocoContactDimensionality(
+                        mujoco_geom.condim
+                    ).acting_friction(
+                        friction=ContactFriction(*mujoco_geom.friction.tolist())
+                    ),
+                    stiffness=ContactStiffness(
+                        time_constant=timedelta(seconds=mujoco_geom.solref[0]),
+                        damping_ratio=mujoco_geom.solref[1],
+                    ),
+                    impedance=ContactImpedance(*mujoco_geom.solimp.tolist()),
+                )
+            )
+            shape.add_simulator_property(
+                MujocoGeom(
+                    contact_type=ContactCategories(mujoco_geom.contype),
+                    contact_affinity=ContactCategories(mujoco_geom.conaffinity),
+                )
+            )
+            takes_part_in_contact = (
+                mujoco_geom.contype != 0 or mujoco_geom.conaffinity != 0
+            )
+            if takes_part_in_contact:
+                contact_shapes.append(shape)
+            else:
+                contact_excluded_shapes.append(shape)
+            if mujoco_geom.group in [
+                GeomVisibilityAndCollisionType.VISIBLE_AND_COLLIDABLE_1,
+                GeomVisibilityAndCollisionType.VISIBLE_AND_COLLIDABLE_2,
+                GeomVisibilityAndCollisionType.ONLY_VISIBLE,
+            ]:
+                visuals.append(shape)
+        collisions = contact_shapes
+        if not collisions and self.use_visual_as_collision_backup:
+            collisions = contact_excluded_shapes
+        body.visual = ShapeCollection(shapes=visuals, reference_frame=body)
+        body.collision = ShapeCollection(shapes=collisions, reference_frame=body)
+
     def parse_body(self, mujoco_body: mujoco.MjsBody):
         """
         Parse a Mujoco body and add it to the world.
@@ -136,39 +337,18 @@ class MJCFParser:
         :param mujoco_body: The Mujoco body to parse.
         """
         body = Body(name=PrefixedName(mujoco_body.name))
-        visuals = []
-        collisions = []
-        for mujoco_geom in mujoco_body.geoms:
-            shape = self.parse_geom(mujoco_geom=mujoco_geom)
-            shape.origin.reference_frame = body
-            shape.simulator_additional_properties.append(
-                MujocoGeom(
-                    solver_impedance=mujoco_geom.solimp.tolist(),
-                    solver_reference=mujoco_geom.solref.tolist(),
-                )
-            )
-            if mujoco_geom.contype != 0 or mujoco_geom.conaffinity != 0:
-                collisions.append(shape)
-            if mujoco_geom.group in [
-                GeomVisibilityAndCollisionType.VISIBLE_AND_COLLIDABLE_1,
-                GeomVisibilityAndCollisionType.VISIBLE_AND_COLLIDABLE_2,
-                GeomVisibilityAndCollisionType.ONLY_VISIBLE,
-            ]:
-                visuals.append(shape)
+        self._apply_geoms_to_body(mujoco_body=mujoco_body, body=body)
         body.inertial = self.parse_inertial(mujoco_body=mujoco_body)
-        body.visual = ShapeCollection(shapes=visuals, reference_frame=body)
-        body.collision = ShapeCollection(shapes=collisions, reference_frame=body)
-        body.simulator_additional_properties.append(
-            MujocoBody(
-                gravitation_compensation_factor=mujoco_body.gravcomp,
-                motion_capture=mujoco_body.mocap,
+        if mujoco_body.gravcomp != 0.0:
+            body.add_simulator_property(
+                GravityCompensation(fraction=float(mujoco_body.gravcomp))
             )
-        )
+        body.add_simulator_property(MujocoBody(motion_capture=mujoco_body.mocap))
         self.world.add_kinematic_structure_entity(body)
         for mujoco_child_body in mujoco_body.bodies:
             self.parse_body(mujoco_body=mujoco_child_body)
 
-    def parse_inertial(self, mujoco_body: mujoco.MjsBody) -> Optional[Inertial]:
+    def parse_inertial(self, mujoco_body: mujoco.MjsBody) -> Inertial | None:
         """
         Parse the inertial properties of a Mujoco body.
 
@@ -228,7 +408,7 @@ class MJCFParser:
             body_pos = mujoco_body.pos
             body_quat = mujoco_body.quat
             body_quat /= numpy.linalg.norm(body_quat)
-            parent_body_to_child_body_transform = (
+            frame_to_body_transform = (
                 HomogeneousTransformationMatrix.from_xyz_quaternion(
                     pos_x=body_pos[0],
                     pos_y=body_pos[1],
@@ -238,6 +418,9 @@ class MJCFParser:
                     quat_y=body_quat[2],
                     quat_z=body_quat[3],
                 )
+            )
+            parent_body_to_child_body_transform = (
+                self._compose_frame_chain(mujoco_body) @ frame_to_body_transform
             )
             parent_body = self.world.get_kinematic_structure_entity_by_name(
                 mujoco_body.parent.name
@@ -253,9 +436,7 @@ class MJCFParser:
                 )
             )
 
-    def _resolve_primitive_texture(
-        self, mujoco_geom: mujoco.MjsGeom
-    ) -> Optional[Texture]:
+    def _resolve_primitive_texture(self, mujoco_geom: mujoco.MjsGeom) -> Texture | None:
         """
         Resolves the texture a primitive (box/sphere/cylinder/plane) geom's ``material``
         references, if any. Mesh geoms resolve their texture separately, as part of
@@ -268,12 +449,12 @@ class MJCFParser:
         """
         if not mujoco_geom.material:
             return None
-        mujoco_material: Optional[mujoco.MjsMaterial] = self.spec.material(
+        mujoco_material: mujoco.MjsMaterial | None = self.spec.material(
             mujoco_geom.material
         )
         if mujoco_material is None or not mujoco_material.textures[1]:
             return None
-        mujoco_texture: Optional[mujoco.MjsTexture] = self.spec.texture(
+        mujoco_texture: mujoco.MjsTexture | None = self.spec.texture(
             mujoco_material.textures[1]
         )
         if mujoco_texture is None:
@@ -298,7 +479,7 @@ class MJCFParser:
         geom_pos = mujoco_geom.pos
         geom_quat = mujoco_geom.quat
         geom_quat /= numpy.linalg.norm(geom_quat)
-        origin_transform = HomogeneousTransformationMatrix.from_xyz_quaternion(
+        frame_to_geom_transform = HomogeneousTransformationMatrix.from_xyz_quaternion(
             pos_x=geom_pos[0],
             pos_y=geom_pos[1],
             pos_z=geom_pos[2],
@@ -307,11 +488,14 @@ class MJCFParser:
             quat_y=geom_quat[2],
             quat_z=geom_quat[3],
         )
+        origin_transform = (
+            self._compose_frame_chain(mujoco_geom) @ frame_to_geom_transform
+        )
         size = mujoco_geom.size * 2
         for i in range(len(size)):
             if numpy.isclose(size[i], 0.0):
                 size[i] = 100.0  # Handle infinite size
-        color = Color(*mujoco_geom.rgba)
+        color = Color.from_rgba(*mujoco_geom.rgba)
         match mujoco_geom.type:
             case mujoco.mjtGeom.mjGEOM_PLANE:
                 return Box(
@@ -338,7 +522,7 @@ class MJCFParser:
                 return Cylinder(
                     origin=origin_transform,
                     width=size[0],
-                    height=size[1] / 2,
+                    height=size[1],
                     color=color,
                     texture=self._resolve_primitive_texture(mujoco_geom),
                 )
@@ -361,23 +545,37 @@ class MJCFParser:
                     mujoco_geom.material
                 )
                 meshscale = Scale(*mujoco_mesh.scale)
+                reference_orientation = mujoco_mesh.refquat / numpy.linalg.norm(
+                    mujoco_mesh.refquat
+                )
+                file_T_mesh = HomogeneousTransformationMatrix.from_xyz_quaternion(
+                    pos_x=mujoco_mesh.refpos[0],
+                    pos_y=mujoco_mesh.refpos[1],
+                    pos_z=mujoco_mesh.refpos[2],
+                    quat_w=reference_orientation[0],
+                    quat_x=reference_orientation[1],
+                    quat_y=reference_orientation[2],
+                    quat_z=reference_orientation[3],
+                )
                 if mujoco_material is None:
                     return Mesh(
                         filename=filename,
                         origin=origin_transform,
                         color=color,
                         scale=meshscale,
+                        file_T_mesh=file_T_mesh,
                     )
                 else:
                     texture_name = mujoco_material.textures[1]
                     mujoco_texture: mujoco.MjsTexture = self.spec.texture(texture_name)
                     if mujoco_texture is None:
-                        color = Color(*mujoco_material.rgba)
+                        color = Color.from_rgba(*mujoco_material.rgba)
                         return Mesh(
                             filename=filename,
                             origin=origin_transform,
                             color=color,
                             scale=meshscale,
+                            file_T_mesh=file_T_mesh,
                         )
                     texturedir = os.path.join(
                         os.path.dirname(self.file_path), self.spec.texturedir
@@ -390,6 +588,7 @@ class MJCFParser:
                             color=color,
                             texture_file_path=texture_file_path,
                             scale=meshscale,
+                            file_T_mesh=file_T_mesh,
                         )
                     else:
                         return Mesh(
@@ -397,6 +596,7 @@ class MJCFParser:
                             origin=origin_transform,
                             color=color,
                             scale=meshscale,
+                            file_T_mesh=file_T_mesh,
                         )
 
         raise NotImplementedError(f"Geometry type {mujoco_geom.type} not implemented.")
@@ -405,7 +605,7 @@ class MJCFParser:
         self,
         parent_name: str,
         child_name: str,
-        mujoco_joint: Optional[mujoco.MjsJoint] = None,
+        mujoco_joint: mujoco.MjsJoint | None = None,
     ):
         """
         Parse a Mujoco joint and add it to the world.
@@ -424,7 +624,7 @@ class MJCFParser:
             child_body_pos = mujoco_child_body.pos
             child_body_quat = mujoco_child_body.quat
             child_body_quat /= numpy.linalg.norm(child_body_quat)
-            parent_body_to_child_body_transform = (
+            frame_to_child_body_transform = (
                 HomogeneousTransformationMatrix.from_xyz_quaternion(
                     pos_x=child_body_pos[0],
                     pos_y=child_body_pos[1],
@@ -434,6 +634,10 @@ class MJCFParser:
                     quat_y=child_body_quat[2],
                     quat_z=child_body_quat[3],
                 )
+            )
+            parent_body_to_child_body_transform = (
+                self._compose_frame_chain(mujoco_child_body)
+                @ frame_to_child_body_transform
             )
             child_body_to_joint_transform = (
                 HomogeneousTransformationMatrix.from_xyz_quaternion(
@@ -455,11 +659,10 @@ class MJCFParser:
             else:
                 joint_to_child_body_transform = child_body_to_joint_transform.inverse()
                 joint_axis = Vector3(
-                    mujoco_joint.axis[0],
-                    mujoco_joint.axis[1],
-                    mujoco_joint.axis[2],
-                    reference_frame=parent_body,
+                    mujoco_joint.axis[0], mujoco_joint.axis[1], mujoco_joint.axis[2]
                 )
+                # MuJoCo scales the axis to unit length when it compiles the model.
+                joint_axis.scale(a=1)
                 dof = self.parse_dof(mujoco_joint=mujoco_joint)
                 joint_dynamics = JointDynamics(
                     armature=mujoco_joint.armature,
@@ -471,32 +674,28 @@ class MJCFParser:
                     ),
                 )
                 if mujoco_joint.type == mujoco.mjtJoint.mjJNT_HINGE:
-                    connection = RevoluteConnection(
-                        name=PrefixedName(mujoco_joint.name),
-                        parent=parent_body,
-                        child=child_body,
-                        parent_T_connection_expression=parent_body_to_joint_transform,
-                        connection_T_child_expression=joint_to_child_body_transform,
-                        axis=joint_axis,
-                        raw_dof=dof,
-                        dynamics=joint_dynamics,
+                    screw_axis = ScrewAxisConnection.create_revolute_screw_axis(
+                        axis=joint_axis
                     )
                 elif mujoco_joint.type == mujoco.mjtJoint.mjJNT_SLIDE:
-                    connection = PrismaticConnection(
-                        name=PrefixedName(mujoco_joint.name),
-                        parent=parent_body,
-                        child=child_body,
-                        parent_T_connection_expression=parent_body_to_joint_transform,
-                        connection_T_child_expression=joint_to_child_body_transform,
-                        axis=joint_axis,
-                        raw_dof=dof,
-                        dynamics=joint_dynamics,
+                    screw_axis = ScrewAxisConnection.create_prismatic_screw_axis(
+                        axis=joint_axis
                     )
                 else:
                     raise NotImplementedError(
                         f"Joint type {mujoco_joint.type} not implemented yet."
                     )
-                connection.simulator_additional_properties.append(
+                connection = ScrewAxisConnection(
+                    name=PrefixedName(mujoco_joint.name),
+                    parent=parent_body,
+                    child=child_body,
+                    parent_T_connection_expression=parent_body_to_joint_transform,
+                    connection_T_child_expression=joint_to_child_body_transform,
+                    raw_dof=dof,
+                    dynamics=joint_dynamics,
+                    screw_axis=screw_axis,
+                )
+                connection.add_simulator_property(
                     MujocoJoint(
                         stiffness=(
                             [mujoco_joint.stiffness]
@@ -530,14 +729,13 @@ class MJCFParser:
                     name=PrefixedName(dof_name),
                 )
             else:
-                lower_limits = DerivativeMap()
-                lower_limits.position = float(mujoco_joint.range[0])
-                upper_limits = DerivativeMap()
-                upper_limits.position = float(mujoco_joint.range[1])
                 dof = DegreeOfFreedom(
                     name=PrefixedName(dof_name),
-                    limits=DegreeOfFreedomLimits(
-                        lower=lower_limits, upper=upper_limits
+                    # MJCF has no velocity limit on a joint, so a default is supplied.
+                    limits=DegreeOfFreedomLimits.from_position_range_and_speed(
+                        lower_position=float(mujoco_joint.range[0]),
+                        upper_position=float(mujoco_joint.range[1]),
+                        maximum_speed=self.default_joint_velocity_limit,
                     ),
                 )
             self.world.add_degree_of_freedom(dof)
@@ -563,15 +761,15 @@ class MJCFParser:
             joint_name = mujoco_actuator.target
             connection = self.world.get_connection_by_name(joint_name)
             dofs = list(connection.dofs)
-            assert (
-                len(dofs) == 1
-            ), f"Actuator {actuator_name} is associated with joint {joint_name} which has {len(connection.dofs)} DOFs, but only single-DOF joints are supported for actuators."
+            assert len(dofs) == 1, (
+                f"Actuator {actuator_name} is associated with joint {joint_name} which has {len(connection.dofs)} DOFs, but only single-DOF joints are supported for actuators."
+            )
             actuator.add_dof(dofs[0])
         else:
             actuator.add_dof(
                 self.world.get_degree_of_freedom_by_name(mujoco_actuator.target)
             )
-        actuator.simulator_additional_properties.append(
+        actuator.add_simulator_property(
             MujocoActuator(
                 activation_limited=mujoco_actuator.actlimited,
                 activation_range=[*mujoco_actuator.actrange],
@@ -634,7 +832,7 @@ class MJCFParser:
 
         body_name = mujoco_camera.parent.name
         body = self.world.get_body_by_name(body_name)
-        body.simulator_additional_properties.append(
+        body.add_simulator_property(
             MujocoCamera(
                 body=body,
                 name=camera_name,
@@ -665,12 +863,13 @@ class MJCFParser:
         """
         body_name = mujoco_light.parent.name
         body = self.world.get_body_by_name(body_name)
-        body.simulator_additional_properties.append(
+        body.add_simulator_property(
             MujocoLight(
                 body=body,
                 name=mujoco_light.name,
                 mode=mujoco_light.mode,
-                directional=mujoco_light.type == mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
+                directional=mujoco_light.type
+                == mujoco.mjtLightType.mjLIGHT_DIRECTIONAL,
                 active=bool(mujoco_light.active),
                 cast_shadow=bool(mujoco_light.castshadow),
                 position=mujoco_light.pos.tolist(),
@@ -693,7 +892,7 @@ class MJCFParser:
                 case mujoco.mjtEq.mjEQ_JOINT:
                     self.mimic_joints[equality.name2] = equality.name1
                 case mujoco.mjtEq.mjEQ_WELD:
-                    self.world.simulator_additional_properties.append(
+                    self.world.add_simulator_property(
                         MujocoEquality(
                             type=mujoco.mjtEq.mjEQ_WELD,
                             object_type=mujoco.mjtObj.mjOBJ_BODY,
@@ -703,7 +902,7 @@ class MJCFParser:
                         )
                     )
                 case mujoco.mjtEq.mjEQ_CONNECT:
-                    self.world.simulator_additional_properties.append(
+                    self.world.add_simulator_property(
                         MujocoEquality(
                             type=mujoco.mjtEq.mjEQ_CONNECT,
                             object_type=mujoco.mjtObj.mjOBJ_BODY,
@@ -717,22 +916,24 @@ class MJCFParser:
                         f"Equality of type {equality.type} not supported yet. Skipping."
                     )
 
-    def parse_tendons(self):
+    def parse_tendons(self) -> None:
+        """
+        Add a degree of freedom for every tendon of the scene, carrying the tendon's
+        MuJoCo properties and the coefficient of every joint a fixed tendon couples.
+        """
         tendon: mujoco.MjsTendon
         for tendon in self.spec.tendons:
-            joints = {}
-            for joint in self.tree.findall(
-                f".//tendon/fixed[@name='{tendon.name}']/joint"
-            ):
-                name = joint.get("joint")
-                coef = float(joint.get("coef"))
-                assert coef is not None and coef is not None
-                joints[name] = coef
+            joints = {
+                joint.get("joint"): float(joint.get("coef"))
+                for joint in self.resolved_document.findall(
+                    f".//tendon/fixed[@name='{tendon.name}']/joint"
+                )
+            }
             dof = DegreeOfFreedom(
                 name=PrefixedName(tendon.name),
             )
             self.world.add_degree_of_freedom(dof)
-            self.world.simulator_additional_properties.append(
+            self.world.add_simulator_property(
                 MujocoTendon(
                     name=tendon.name,
                     actuator_force_limited=tendon.actfrclimited,
@@ -749,7 +950,7 @@ class MJCFParser:
                     margin=tendon.margin,
                     material=tendon.material,
                     range=tendon.range.tolist(),
-                    rgba=Color(*tendon.rgba),
+                    rgba=Color.from_rgba(*tendon.rgba),
                     solver_impedance_friction=tendon.solimp_friction.tolist(),
                     solver_impedance_limit=tendon.solimp_limit.tolist(),
                     solver_reference_friction=tendon.solref_friction.tolist(),

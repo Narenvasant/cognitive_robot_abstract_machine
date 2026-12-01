@@ -1,22 +1,47 @@
+"""
+Tests of shapes, their meshes and their serialization.
+"""
+
+from __future__ import annotations
+
+import gc
 import math
 import os
+import shutil
+import tracemalloc
 from importlib.resources import files
 from pathlib import Path
 
 import numpy as np
 import pytest
 import trimesh
+from PIL import Image
+from trimesh.visual import TextureVisuals
+from trimesh.visual.material import SimpleMaterial
 
 from krrood.adapters.json_serializer import from_json, to_json
-from semantic_digital_twin.spatial_types import HomogeneousTransformationMatrix, Point3
+from semantic_digital_twin.adapters.package_resolver import PackageUriResolver
+from semantic_digital_twin.world_description.exceptions import (
+    MeshFileNotPlaceableByAPose,
+)
+from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix, Point3
+from semantic_digital_twin.world import World
+from semantic_digital_twin.world_description.connections import FixedConnection
 from semantic_digital_twin.world_description.geometry import (
     Box,
+    Color,
     Cylinder,
     Mesh,
+    MeshFileFormat,
     Scale,
     Sphere,
+    SurfaceFinish,
     Texture,
+    TrimeshMetadataKey,
 )
+from semantic_digital_twin.world_description.mesh_file_storage import MeshFileStorage
+from semantic_digital_twin.world_description.world_entity import Body
 
 
 def test_recenter_origin_centers_bounding_box():
@@ -40,7 +65,7 @@ def test_recenter_origin_centers_bounding_box():
 
     mesh.recenter_origin()
 
-    np.testing.assert_allclose(mesh.origin.to_position().to_np()[:3], -expected_center)
+    np.testing.assert_allclose(mesh.origin.position.to_np()[:3], -expected_center)
 
 
 def test_recenter_origin_preserves_existing_rotation():
@@ -55,12 +80,12 @@ def test_recenter_origin_preserves_existing_rotation():
         ]
     )
     mesh.origin = HomogeneousTransformationMatrix.from_xyz_rpy(0, 0, 0, 0, 0, np.pi / 2)
-    expected_rotation = mesh.origin.to_rotation_matrix().to_np()
+    expected_rotation = mesh.origin.rotation_matrix.to_np()
 
     mesh.recenter_origin()
 
     np.testing.assert_allclose(
-        mesh.origin.to_rotation_matrix().to_np(), expected_rotation, atol=1e-12
+        mesh.origin.rotation_matrix.to_np(), expected_rotation, atol=1e-12
     )
 
 
@@ -88,17 +113,16 @@ def test_mesh_color_survives_serialization(tmp_path):
     """
     Per-vertex mesh color survives the to_json/from_json round-trip.
 
-    Color travels inside the serialized geometry (re-exported as OBJ, which the
-    collision loader and visualizer can read), so a receiver renders it without needing
-    the original mesh file.
+    Color travels inside the serialized geometry (re-exported as GLB, which keeps it),
+    so a receiver renders it without needing the original mesh file.
     """
     source = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
     source.visual.vertex_colors = np.tile([200, 50, 50, 255], (len(source.vertices), 1))
 
-    mesh = Mesh.from_trimesh(mesh=source, dirname=str(tmp_path), file_type="ply")
-    restored = Mesh.from_json(mesh.to_json())
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="ply")
+    restored = Mesh.from_json(data=mesh.to_json())
 
-    assert restored.filename.endswith(".obj")
+    assert Path(restored.filename).suffix == f".{MeshFileFormat.GLB}"
     assert (restored.mesh.visual.vertex_colors[:, :3] == [200, 50, 50]).all()
 
 
@@ -112,9 +136,180 @@ def test_mesh_color_is_lost_without_color_preserving_format(tmp_path):
     source = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
     source.visual.vertex_colors = np.tile([200, 50, 50, 255], (len(source.vertices), 1))
 
-    mesh = Mesh.from_trimesh(mesh=source, dirname=str(tmp_path), file_type="stl")
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="stl")
 
     assert not (mesh.mesh.visual.vertex_colors[:, :3] == [200, 50, 50]).all()
+
+
+# %% where an exported mesh file is written
+
+
+def test_exported_mesh_gets_a_directory_of_its_own():
+    """
+    An export writes into a directory holding nothing else, so the material file trimesh
+    writes beside the mesh belongs to that mesh alone and a consumer resolving the
+    material relative to the mesh finds the right one.
+    """
+    mesh = Mesh.from_ply_file(
+        ply_file_path=os.path.join(
+            Path(files("semantic_digital_twin")).parent.parent,
+            "resources",
+            "ply",
+            "chair.ply",
+        ),
+        texture_file_path=os.path.join(
+            Path(files("semantic_digital_twin")).parent.parent,
+            "resources",
+            "ply",
+            "chair_texture.png",
+        ),
+    )
+
+    mesh_directory = Path(mesh.filename).parent
+    assert mesh_directory.parent.name.startswith(MeshFileStorage.root_prefix)
+    assert {path.suffix for path in mesh_directory.iterdir()} == {
+        ".obj",
+        ".mtl",
+        ".png",
+    }
+
+
+def test_exported_mesh_basenames_are_unique(tmp_path):
+    """
+    Two exports never share a file name, because a consumer identifies a mesh by that
+    name and would otherwise treat the second mesh as the first.
+    """
+    first = Mesh.from_trimesh(
+        mesh=trimesh.creation.box(extents=(1.0, 1.0, 1.0)), directory=tmp_path
+    )
+    second = Mesh.from_trimesh(
+        mesh=trimesh.creation.box(extents=(2.0, 2.0, 2.0)), directory=tmp_path
+    )
+
+    assert Path(first.filename).stem != Path(second.filename).stem
+
+
+def test_a_mesh_made_from_a_trimesh_is_written_as_glb(tmp_path):
+    mesh = Mesh.from_trimesh(mesh=trimesh.creation.box(), directory=tmp_path)
+
+    assert Path(mesh.filename).suffix == f".{MeshFileFormat.GLB}"
+
+
+def test_explicit_directory_overrides_session_root(tmp_path):
+    mesh = Mesh.from_trimesh(
+        mesh=trimesh.creation.box(extents=(1.0, 1.0, 1.0)), directory=tmp_path
+    )
+
+    assert Path(mesh.filename).parent.parent == tmp_path
+    assert MeshFileStorage.root_prefix not in mesh.filename
+
+
+def coplanar_triangles_with_shared_positions() -> trimesh.Trimesh:
+    """
+    Two triangles that repeat two vertex positions, each triangle in its own color.
+
+    Welding the duplicate positions would merge vertices carrying different colors, so
+    this geometry distinguishes a faithful reload from a processed one.
+    """
+    vertices = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]
+    )
+    mesh = trimesh.Trimesh(
+        vertices=vertices, faces=np.array([[0, 1, 2], [3, 4, 5]]), process=False
+    )
+    mesh.visual.vertex_colors = np.array(
+        [[200, 50, 50, 255]] * 3 + [[50, 50, 200, 255]] * 3
+    )
+    return mesh
+
+
+def test_vertices_sharing_a_position_keep_their_own_colors(tmp_path):
+    """
+    Reloading a mesh must not weld vertices that share a position, because welding
+    collapses their differing colors into one.
+    """
+    source = coplanar_triangles_with_shared_positions()
+
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="obj")
+
+    np.testing.assert_array_equal(
+        np.asarray(mesh.mesh.visual.vertex_colors),
+        np.asarray(source.visual.vertex_colors),
+    )
+
+
+def test_per_vertex_colors_survive_serialization_unwelded(tmp_path):
+    """
+    Every per-vertex color survives ``to_json``/``from_json``, not just the subset that
+    happens to remain after duplicate positions are merged.
+    """
+    source = coplanar_triangles_with_shared_positions()
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="obj")
+
+    restored = Mesh.from_json(data=mesh.to_json())
+
+    np.testing.assert_array_equal(
+        np.asarray(restored.mesh.visual.vertex_colors),
+        np.asarray(source.visual.vertex_colors),
+    )
+
+
+@pytest.fixture
+def milk_file_outside_any_package(tmp_path) -> Path:
+    """
+    :return: A copy of the milk carton mesh outside any ROS package, which a mesh
+        serializes with its geometry.
+    """
+    milk_file = tmp_path / "milk.stl"
+    shutil.copy(
+        PackageUriResolver().resolve("package://iai_objects/objects/milk.stl"),
+        milk_file,
+    )
+    return milk_file
+
+
+def test_serialization_reproduces_the_same_mesh(milk_file_outside_any_package):
+    """
+    A deserialized mesh is the mesh that was serialized, not a differently tessellated
+    reading of the same file: same vertices, same faces, and the same answer to whether
+    it bounds a volume.
+    """
+    original = Mesh(filename=str(milk_file_outside_any_package))
+
+    restored = Mesh.from_json(data=original.to_json())
+
+    np.testing.assert_allclose(
+        np.asarray(restored.mesh.vertices),
+        np.asarray(original.mesh.vertices),
+        atol=1e-6,
+    )
+    np.testing.assert_array_equal(
+        np.asarray(restored.mesh.faces), np.asarray(original.mesh.faces)
+    )
+    assert restored.mesh.is_volume == original.mesh.is_volume
+
+
+def test_serialization_preserves_watertightness_of_a_closed_mesh(
+    milk_file_outside_any_package,
+):
+    """
+    Volume and boolean operations need a watertight mesh, so a closed mesh must still
+    bound a volume after a round-trip.
+    """
+    original = Mesh(filename=str(milk_file_outside_any_package))
+    assert original.mesh.is_volume
+
+    restored = Mesh.from_json(data=original.to_json())
+
+    assert restored.mesh.is_volume
+    np.testing.assert_allclose(restored.mesh.volume, original.mesh.volume, rtol=1e-6)
 
 
 def test_texture_defaults():
@@ -145,10 +340,61 @@ def test_textured_primitive_survives_serialization():
         scale=Scale(1.0, 1.0, 1.0), texture=Texture(file_path="/textures/marble.png")
     )
 
-    restored = Box.from_json(box.to_json())
+    restored = Box.from_json(data=box.to_json())
 
     assert restored.texture == box.texture
     assert restored == box
+
+
+# %% how a surface takes light
+
+
+SHAPE_CONSTRUCTORS = [
+    pytest.param(Box, id="box"),
+    pytest.param(Sphere, id="sphere"),
+    pytest.param(Cylinder, id="cylinder"),
+    pytest.param(Mesh.box, id="mesh"),
+]
+"""
+A no-argument callable per concrete shape class, since each reconstructs itself from
+JSON in its own way and the finish has to survive all of them.
+"""
+
+
+@pytest.mark.parametrize("build_shape", SHAPE_CONSTRUCTORS)
+def test_a_shape_states_no_finish_until_one_is_declared(build_shape):
+    """
+    An unannotated shape reports that its finish is unknown rather than defaulting to
+    one, so a reader can tell a surface nobody described from a surface described as
+    matte.
+    """
+    assert build_shape().finish is None
+
+
+@pytest.mark.parametrize("build_shape", SHAPE_CONSTRUCTORS)
+@pytest.mark.parametrize("finish", list(SurfaceFinish))
+def test_a_declared_finish_survives_serialization(build_shape, finish):
+    """
+    A shape's finish round-trips through serialization, so a receiver reads the same
+    light behaviour the sender declared.
+    """
+    shape = build_shape()
+    shape.finish = finish
+
+    restored = from_json(to_json(shape))
+
+    assert restored.finish is finish
+
+
+@pytest.mark.parametrize("build_shape", SHAPE_CONSTRUCTORS)
+def test_an_undeclared_finish_survives_serialization_as_undeclared(build_shape):
+    """
+    A shape whose finish was never declared keeps saying so after a round-trip, instead
+    of arriving with one the sender never stated.
+    """
+    restored = from_json(to_json(build_shape()))
+
+    assert restored.finish is None
 
 
 # %% the volume a shape encloses
@@ -176,6 +422,479 @@ def test_cylinder_volume():
 def test_mesh_volume(tmp_path):
     source = trimesh.creation.box(extents=(1.0, 2.0, 4.0))
 
-    mesh = Mesh.from_trimesh(mesh=source, dirname=str(tmp_path), file_type="stl")
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="stl")
 
     assert mesh.volume == pytest.approx(8.0)
+
+
+# %% what a mesh read from a file keeps
+
+
+def test_a_mesh_read_from_a_ply_file_keeps_no_copy_of_the_raw_file(tmp_path):
+    mesh = Mesh.from_trimesh(
+        mesh=trimesh.creation.box(), directory=tmp_path, file_type="ply"
+    )
+
+    assert TrimeshMetadataKey.RAW_PLY_FILE not in mesh.mesh.metadata
+
+
+def test_a_file_of_one_mesh_in_place_is_read_without_merging_its_scene(
+    tmp_path, monkeypatch
+):
+    """
+    Every serialization of a mesh reads its file again, and merging the file's scene
+    copies the mesh twice, converting its colours each time.
+    """
+    mesh = Mesh.from_trimesh(mesh=trimesh.creation.box(), directory=tmp_path)
+
+    def merge_scene(scene: trimesh.Scene) -> trimesh.Trimesh:
+        raise AssertionError("the scene of a file of one mesh in place was merged")
+
+    monkeypatch.setattr(trimesh.Scene, "to_mesh", merge_scene)
+
+    np.testing.assert_array_equal(
+        mesh.unscaled_mesh.faces, trimesh.creation.box().faces
+    )
+
+
+def test_a_file_of_several_meshes_reads_as_all_of_them_in_place(tmp_path):
+    scene = trimesh.Scene()
+    scene.add_geometry(trimesh.creation.box(extents=(1.0, 1.0, 1.0)), node_name="first")
+    scene.add_geometry(
+        trimesh.creation.box(extents=(1.0, 1.0, 1.0)),
+        node_name="moved",
+        transform=trimesh.transformations.translation_matrix([3.0, 0.0, 0.0]),
+    )
+    file_path = tmp_path / "two_boxes.glb"
+    scene.export(str(file_path))
+
+    mesh = Mesh(filename=str(file_path))
+
+    np.testing.assert_allclose(mesh.unscaled_mesh.bounds, scene.bounds)
+
+
+# %% the units a mesh file declares
+
+
+def collada_fixture_path(file_name: str) -> str:
+    """
+    :param file_name: The name of the COLLADA file inside the collada resources.
+    :return: The absolute path of that file.
+    """
+    return os.path.join(
+        Path(files("semantic_digital_twin")).parent.parent,
+        "resources",
+        "collada",
+        file_name,
+    )
+
+
+def test_mesh_declaring_centimeters_loads_in_meters():
+    """
+    A mesh file stating that its coordinates are centimeters loads at its real size.
+
+    The world is in meters throughout, so a file measuring its cube as 100 across in
+    centimeters must arrive as a cube of one meter.
+    """
+    mesh = Mesh(filename=collada_fixture_path("centimeter_cube.dae"))
+
+    assert mesh.mesh.extents == pytest.approx([1.0, 1.0, 1.0])
+
+
+def test_mesh_declaring_no_units_is_taken_as_meters():
+    """
+    A mesh file that states no units is read as it is written.
+
+    Without a declaration there is nothing to convert from, so the coordinates are
+    already the meters the world expects.
+    """
+    mesh = Mesh(filename=collada_fixture_path("unitless_cube.dae"))
+
+    assert mesh.mesh.extents == pytest.approx([100.0, 100.0, 100.0])
+
+
+def test_declared_units_compose_with_the_meshs_own_scale():
+    """
+    A mesh keeps scaling by its own :attr:`~Mesh.scale` on top of the file's units.
+
+    The two are independent: the file says what its numbers mean, the shape says how
+    much to resize the result.
+    """
+    mesh = Mesh(
+        filename=collada_fixture_path("centimeter_cube.dae"), scale=Scale(2, 2, 2)
+    )
+
+    assert mesh.mesh.extents == pytest.approx([2.0, 2.0, 2.0])
+
+
+def test_stl_without_unit_metadata_loads_unchanged(tmp_path):
+    """
+    An STL carries no unit metadata at all, which must not be mistaken for a conversion
+    request.
+    """
+    source = trimesh.creation.box(extents=(1.0, 2.0, 4.0))
+
+    mesh = Mesh.from_trimesh(mesh=source, directory=tmp_path, file_type="stl")
+
+    assert mesh.mesh.extents == pytest.approx([1.0, 2.0, 4.0])
+
+
+# %% expressing a shape's mesh in another frame
+
+
+def test_mesh_in_frame_applies_the_owning_bodys_world_transform():
+    world = World()
+    with world.modify_world():
+        root = Body(name=PrefixedName("map"))
+        world.add_kinematic_structure_entity(root)
+        obstacle = Body(name=PrefixedName("obstacle"))
+        world.add_connection(
+            FixedConnection(
+                root,
+                child=obstacle,
+                parent_T_connection_expression=HomogeneousTransformationMatrix.from_xyz_rpy(
+                    x=2.0, y=0.0, z=0.0, reference_frame=root
+                ),
+            )
+        )
+        shape = Box(scale=Scale(1.0, 1.0, 1.0))
+        obstacle.collision.append(shape)
+
+    world_mesh = shape.mesh_in_frame(root)
+
+    np.testing.assert_allclose(
+        world_mesh.bounds, shape.mesh.bounds + np.array([2.0, 0.0, 0.0])
+    )
+
+
+def test_mesh_in_frame_in_the_shapes_own_frame_matches_its_local_mesh():
+    world = World()
+    with world.modify_world():
+        root = Body(name=PrefixedName("map"))
+        world.add_kinematic_structure_entity(root)
+        obstacle = Body(name=PrefixedName("obstacle"))
+        world.add_connection(
+            FixedConnection.create_with_dofs(world=world, parent=root, child=obstacle)
+        )
+        shape = Box(scale=Scale(1.0, 1.0, 1.0))
+        obstacle.collision.append(shape)
+
+    world_mesh = shape.mesh_in_frame(obstacle)
+
+    np.testing.assert_allclose(world_mesh.bounds, shape.mesh.bounds)
+
+
+# %% json round trips
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        Sphere(radius=0.3),
+        Cylinder(width=0.2, height=0.4),
+        Box(scale=Scale(1.0, 2.0, 3.0)),
+        Box(
+            scale=Scale(1.0, 1.0, 1.0),
+            color=Color.from_rgba(red=0.1, green=0.2, blue=0.3, opacity=0.4),
+            texture=Texture(file_path="/textures/wood.png"),
+        ),
+    ],
+)
+def test_a_shape_survives_a_json_round_trip(shape):
+    """
+    Shapes are read back by the same code that writes them, so what one half spells and
+    the other half looks for can drift apart with nothing else noticing.
+    """
+    payload = shape.to_json()
+
+    restored = from_json(payload)
+
+    assert restored == shape
+    assert restored.to_json() == payload
+
+
+def test_a_mesh_restored_from_json_is_written_as_glb_whatever_file_it_came_from(
+    tmp_path,
+):
+    mesh = Mesh.from_trimesh(
+        mesh=trimesh.creation.box(), directory=tmp_path, file_type="stl"
+    )
+
+    restored = Mesh.from_json(data=mesh.to_json())
+
+    assert Path(restored.filename).suffix == f".{MeshFileFormat.GLB}"
+
+
+def test_a_mesh_keeps_its_positions_exactly_through_a_json_round_trip(tmp_path):
+    """
+    A mesh holds the positions its file stores, so serializing it loses nothing more,
+    however far from the origin it lies.
+    """
+    sphere = trimesh.creation.icosphere(subdivisions=2, radius=0.3)
+    sphere.apply_translation([10.123456789, -7.3, 2.0])
+    mesh = Mesh.from_trimesh(mesh=sphere, directory=tmp_path)
+
+    restored = Mesh.from_json(data=mesh.to_json())
+
+    np.testing.assert_array_equal(restored.mesh.vertices, mesh.mesh.vertices)
+
+
+def test_serializing_a_mesh_holds_less_than_twice_the_memory_of_its_arrays(tmp_path):
+    """
+    A mesh is serialized whenever it changes or is synchronized, so its json must not
+    take many times the memory of the mesh itself.
+    """
+    sphere = trimesh.creation.icosphere(subdivisions=5)
+    sphere.visual.vertex_colors = np.tile([200, 50, 50, 128], (len(sphere.vertices), 1))
+    mesh = Mesh.from_trimesh(mesh=sphere, directory=tmp_path)
+    arrays = [mesh.mesh.vertices, mesh.mesh.faces, mesh.mesh.visual.vertex_colors]
+
+    tracemalloc.start()
+    payload = mesh.to_json()
+    gc.collect()
+    held, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert held < 2 * sum(np.asarray(array).nbytes for array in arrays)
+
+
+# %% meshes of a ROS package in json
+
+
+def test_a_mesh_in_a_package_is_serialized_without_its_geometry(installed_mesh_file):
+    """
+    A mesh whose file lies in an installed package is serialized by reference only.
+    """
+    payload = Mesh(filename=str(installed_mesh_file)).to_json()
+
+    assert "mesh" not in payload
+
+
+def test_a_received_package_mesh_reads_the_file_of_the_receiving_install(
+    mesh_package_installer, tmp_path
+):
+    """
+    A mesh received by its package URI reads the file of the receiver's install, not the
+    sender's.
+    """
+    sender_file = mesh_package_installer(tmp_path / "sender")
+    payload = Mesh(filename=str(sender_file)).to_json()
+    receiver_file = mesh_package_installer(tmp_path / "receiver")
+
+    received = Mesh.from_json(data=payload)
+
+    assert received.local_file == receiver_file
+
+
+def test_a_package_mesh_turned_within_its_file_keeps_its_vertices_through_serialization(
+    installed_mesh_file,
+):
+    """
+    A JSON round trip by package URI keeps the vertices of a mesh turned within its file.
+    """
+    mesh = Mesh(
+        filename=str(installed_mesh_file),
+        file_T_mesh=HomogeneousTransformationMatrix.from_xyz_quaternion(
+            pos_x=0.01, quat_w=math.sqrt(0.5), quat_x=math.sqrt(0.5)
+        ),
+    )
+
+    deserialized = from_json(to_json(mesh))
+
+    assert np.sort(deserialized.mesh.vertices, axis=0) == pytest.approx(
+        np.sort(mesh.mesh.vertices, axis=0)
+    )
+
+
+# %% a prism of equilateral cross-section
+
+PRISM_SIDE = 0.04
+"""
+Side of the triangular cross-section of the prism a test builds.
+"""
+
+PRISM_HEIGHT = 0.03
+"""
+Height of the prism a test builds.
+"""
+
+MESH_FILE_PRECISION = 1e-6
+"""
+How closely a mesh written to a file keeps its coordinates, in metres.
+"""
+
+
+def test_a_triangular_prism_has_the_side_and_height_it_is_built_with():
+    prism = Mesh.triangular_prism(side=PRISM_SIDE, height=PRISM_HEIGHT)
+    lower, upper = prism.mesh.bounds
+
+    np.testing.assert_allclose(
+        upper[1] - lower[1], PRISM_SIDE, atol=MESH_FILE_PRECISION
+    )
+    np.testing.assert_allclose(
+        upper[2] - lower[2], PRISM_HEIGHT, atol=MESH_FILE_PRECISION
+    )
+    np.testing.assert_allclose(
+        upper[0] - lower[0], PRISM_SIDE * math.sqrt(3) / 2, atol=MESH_FILE_PRECISION
+    )
+
+
+def test_a_triangular_prism_is_centred_on_its_bounding_box():
+    """
+    Centred on its bounding box rather than its centroid, the flat face and the apex
+    stand equally far from the middle, so two fingers closing along x meet both.
+    """
+    prism = Mesh.triangular_prism(side=PRISM_SIDE, height=PRISM_HEIGHT)
+    lower, upper = prism.mesh.bounds
+
+    np.testing.assert_allclose(
+        (lower + upper) / 2, np.zeros(3), atol=MESH_FILE_PRECISION
+    )
+
+
+def test_a_triangular_prism_points_its_apex_along_x():
+    prism = Mesh.triangular_prism(side=PRISM_SIDE, height=PRISM_HEIGHT)
+    vertices = prism.mesh.vertices
+    apex_x = vertices[:, 0].max()
+    face_x = vertices[:, 0].min()
+
+    assert np.sum(np.isclose(vertices[:, 0], apex_x)) < np.sum(
+        np.isclose(vertices[:, 0], face_x)
+    )
+
+
+# %% whether a mesh file is textured
+
+
+@pytest.fixture
+def two_textured_parts(tmp_path) -> Path:
+    """
+    :return: A file holding two boxes, each painted with a texture of its own.
+    """
+    scene = trimesh.Scene()
+    for index in range(2):
+        box = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+        box.apply_translation((2.0 * index, 0.0, 0.0))
+        generator = np.random.default_rng(index)
+        image = Image.fromarray(
+            generator.integers(0, 255, (1024, 1024, 3), dtype=np.uint8)
+        )
+        box.visual = TextureVisuals(
+            uv=generator.random((len(box.vertices), 2)),
+            material=SimpleMaterial(image=image),
+        )
+        scene.add_geometry(box, geom_name=f"part_{index}")
+    path = tmp_path / "two_textured_parts.glb"
+    scene.export(path)
+    return path
+
+
+def test_a_file_painting_its_parts_with_textures_is_textured(two_textured_parts):
+    assert Mesh(filename=str(two_textured_parts)).is_textured
+
+
+def test_a_file_without_textures_is_not_textured(tmp_path):
+    path = tmp_path / "box.stl"
+    trimesh.creation.box(extents=(1.0, 1.0, 1.0)).export(path)
+
+    assert not Mesh(filename=str(path)).is_textured
+
+
+def test_telling_a_file_textured_does_not_merge_the_textures_of_its_parts(
+    two_textured_parts,
+):
+    """
+    Merging the parts of a file into one mesh packs their textures into one image, so
+    telling whether the file is textured must not merge them.
+    """
+    tracemalloc.start()
+    trimesh.load_mesh(str(two_textured_parts), process=False)
+    _, merging_peak = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
+    Mesh(filename=str(two_textured_parts)).is_textured
+    _, checking_peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+
+    assert checking_peak < merging_peak / 2
+
+
+# %% meshes turned within their file
+
+CYLINDER_FILE = (
+    Path(files("semantic_digital_twin")).parent.parent
+    / "resources"
+    / "obj"
+    / "cylinder.obj"
+)
+"""
+A mesh file whose vertices are not symmetric under a quarter turn about the x axis.
+"""
+
+
+def turned_cylinder(scale: Scale) -> Mesh:
+    """
+    :param scale: The scale of the mesh.
+    :return: The cylinder, whose own frame lies shifted and a quarter turn about the x
+        axis within its file, placed off the origin of its body.
+    """
+    return Mesh(
+        filename=str(CYLINDER_FILE),
+        scale=scale,
+        origin=HomogeneousTransformationMatrix.from_xyz_rpy(
+            x=0.3, y=-0.2, z=1.0, yaw=0.4
+        ),
+        file_T_mesh=HomogeneousTransformationMatrix.from_xyz_quaternion(
+            pos_x=0.01,
+            pos_y=0.02,
+            pos_z=0.03,
+            quat_w=math.sqrt(0.5),
+            quat_x=math.sqrt(0.5),
+        ),
+    )
+
+
+def bounds_in_the_body(vertices: np.ndarray, body_T_vertices: np.ndarray) -> np.ndarray:
+    """
+    :return: The lower and upper corner of the vertices, given in a frame placed by
+        ``body_T_vertices``, in the body's frame.
+    """
+    in_body = vertices @ body_T_vertices[:3, :3].T + body_T_vertices[:3, 3]
+    return np.stack([in_body.min(axis=0), in_body.max(axis=0)])
+
+
+def test_a_mesh_turned_within_its_file_keeps_its_vertices_through_serialization():
+    """
+    A JSON round trip keeps the vertices of a mesh turned within its file.
+    """
+    mesh = turned_cylinder(scale=Scale(0.5, 0.6, 0.7))
+
+    deserialized = from_json(to_json(mesh))
+
+    assert np.sort(deserialized.mesh.vertices, axis=0) == pytest.approx(
+        np.sort(mesh.mesh.vertices, axis=0)
+    )
+
+
+def test_the_scaled_file_placed_at_its_file_origin_lies_where_the_mesh_does():
+    """
+    The file's scaled vertices, placed at the file origin, cover the mesh's bounds.
+    """
+    mesh = turned_cylinder(scale=Scale(0.5, 0.5, 0.5))
+
+    placed_file = bounds_in_the_body(
+        mesh.stored_mesh.vertices * mesh.scale.to_np(), mesh.file_origin.to_np()
+    )
+
+    assert placed_file == pytest.approx(
+        bounds_in_the_body(mesh.mesh.vertices, mesh.origin.to_np())
+    )
+
+
+def test_an_unevenly_scaled_mesh_turned_within_its_file_has_no_file_origin():
+    """
+    No pose places the file of a mesh that is turned within it and scaled unevenly.
+    """
+    mesh = turned_cylinder(scale=Scale(0.5, 0.6, 0.7))
+
+    with pytest.raises(MeshFileNotPlaceableByAPose):
+        mesh.file_origin

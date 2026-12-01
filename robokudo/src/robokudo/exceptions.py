@@ -1,4 +1,6 @@
-"""RoboKudo-specific exception types."""
+"""
+RoboKudo-specific exception types.
+"""
 
 from __future__ import annotations
 
@@ -10,30 +12,41 @@ from typing_extensions import Any
 from krrood.exceptions import DataclassException
 
 
-@dataclass
+@dataclass(kw_only=True)
 class RoboKudoError(DataclassException, ABC):
-    """Base class for RoboKudo-specific errors."""
+    """
+    Base class for RoboKudo-specific errors.
+    """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ColorToDepthRatioMissing(RoboKudoError, RuntimeError):
-    """Raised when COLOR2DEPTH_RATIO is required but missing."""
+    """
+    Raised when an operation needs the color-to-depth ratio, but the CAS holds none.
+    """
 
     operation: str = "continue"
+    """
+    The operation that needs the color-to-depth ratio.
+    """
 
     def error_message(self) -> str:
-        return f"COLOR2DEPTH_RATIO is missing from the CAS. Can't {self.operation}."
+        return (
+            f"The color-to-depth ratio is missing from the CAS. Can't {self.operation}."
+        )
 
     def suggest_correction(self) -> str:
         return (
-            "make sure the camera driver or reader stores COLOR2DEPTH_RATIO in the CAS "
-            "before this operation."
+            "make sure the camera driver or reader stores the color-to-depth ratio in "
+            "the CAS before this operation."
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class UnknownMode(RoboKudoError, ValueError):
-    """Raised when a configured mode value is not supported."""
+    """
+    Raised when a configured mode value is not supported.
+    """
 
     mode: Any
     context: str = "RoboKudo component"
@@ -45,9 +58,91 @@ class UnknownMode(RoboKudoError, ValueError):
         return "use one of the modes supported by this component."
 
 
-@dataclass
+# %% ROS frame identifiers
+
+
+@dataclass(kw_only=True)
+class InvalidROSFrameId(RoboKudoError, ValueError):
+    """
+    Raised when a ROS frame identifier is empty after normalization.
+    """
+
+    frame_id: str
+    """
+    Supplied ROS frame identifier.
+    """
+
+    def error_message(self) -> str:
+        return f"Invalid ROS frame identifier: {self.frame_id!r}."
+
+    def suggest_correction(self) -> str:
+        return "provide a nonempty ROS frame identifier containing more than leading slashes."
+
+
+# %% Camera observations
+
+
+@dataclass(kw_only=True)
+class InvalidCameraObservation(RoboKudoError, TypeError):
+    """
+    Raised when camera metadata contains incompatible values.
+    """
+
+    reason: str
+    """
+    Reason the persisted observation is invalid.
+    """
+
+    def error_message(self) -> str:
+        return f"Invalid camera observation: {self.reason}."
+
+    def suggest_correction(self) -> str:
+        return "use compatible camera, pose-frame, and projection-model data."
+
+
+@dataclass(kw_only=True)
+class CameraObservationMissing(RoboKudoError):
+    """
+    Raised when processing requires camera metadata for the current frame.
+    """
+
+    def error_message(self) -> str:
+        """
+        Describe the missing frame metadata.
+        """
+        return "The CAS contains no camera observation."
+
+    def suggest_correction(self) -> str:
+        """
+        Describe how to provide frame metadata.
+        """
+        return "run a camera interface before camera-dependent annotators."
+
+
+@dataclass(kw_only=True)
+class CameraPoseMissing(RoboKudoError):
+    """
+    Raised when camera metadata has no sampled world pose.
+    """
+
+    def error_message(self) -> str:
+        """
+        Describe the missing sampled pose.
+        """
+        return "The camera observation contains no camera pose in the world frame."
+
+    def suggest_correction(self) -> str:
+        """
+        Describe how to provide the sampled pose.
+        """
+        return "configure camera TF or a static camera transform."
+
+
+@dataclass(kw_only=True)
 class CameraDataMissing(RoboKudoError):
-    """Raised when a camera callback requires a message that was not provided."""
+    """
+    Raised when a camera callback requires a message that was not provided.
+    """
 
     data_name: str
     context: str
@@ -59,18 +154,26 @@ class CameraDataMissing(RoboKudoError):
         return "check the camera subscriptions and synchronization setup."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeImageConversionError(RoboKudoError, ValueError):
-    """Raised when image conversion through the cv_bridge workaround fails."""
+    """
+    Raised when image conversion through the cv_bridge workaround fails.
+    """
 
     source_encoding: str
-    """Source ROS image encoding."""
+    """
+    Source ROS image encoding.
+    """
 
     target_encoding: str
-    """Requested target image encoding."""
+    """
+    Requested target image encoding.
+    """
 
     reason: str
-    """Reason why the image conversion cannot be performed."""
+    """
+    Reason why the image conversion cannot be performed.
+    """
 
     def error_message(self) -> str:
         return (
@@ -82,15 +185,21 @@ class CVBridgeImageConversionError(RoboKudoError, ValueError):
         return "request a compatible target encoding or provide an image with matching channels."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeImageShapeError(RoboKudoError, ValueError):
-    """Raised when an image array shape cannot represent a ROS image."""
+    """
+    Raised when an image array shape cannot represent a ROS image.
+    """
 
     shape: tuple[int, ...]
-    """Image array shape."""
+    """
+    Image array shape.
+    """
 
     dimensions: int
-    """Number of image array dimensions."""
+    """
+    Number of image array dimensions.
+    """
 
     def error_message(self) -> str:
         return (
@@ -102,15 +211,21 @@ class CVBridgeImageShapeError(RoboKudoError, ValueError):
         return "provide a single-channel or multi-channel image array."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeROSImageShapeError(RoboKudoError, ValueError):
-    """Raised when a ROS image message has invalid dimensions."""
+    """
+    Raised when a ROS image message has invalid dimensions.
+    """
 
     height: int
-    """ROS image height."""
+    """
+    ROS image height.
+    """
 
     width: int
-    """ROS image width."""
+    """
+    ROS image width.
+    """
 
     def error_message(self) -> str:
         return f"Invalid ROS image shape height={self.height}, width={self.width}."
@@ -119,15 +234,21 @@ class CVBridgeROSImageShapeError(RoboKudoError, ValueError):
         return "provide a ROS image with positive height and width."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeROSImageStepError(RoboKudoError, ValueError):
-    """Raised when a ROS image row step cannot contain one pixel row."""
+    """
+    Raised when a ROS image row step cannot contain one pixel row.
+    """
 
     row_bytes: int
-    """Configured ROS image row size in bytes."""
+    """
+    Configured ROS image row size in bytes.
+    """
 
     pixel_row_bytes: int
-    """Minimum row size required by width, channels, and dtype."""
+    """
+    Minimum row size required by width, channels, and dtype.
+    """
 
     def error_message(self) -> str:
         return (
@@ -139,15 +260,21 @@ class CVBridgeROSImageStepError(RoboKudoError, ValueError):
         return "provide a ROS image step that can contain one full pixel row."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeROSImagePayloadError(RoboKudoError, ValueError):
-    """Raised when a ROS image payload is too small for its metadata."""
+    """
+    Raised when a ROS image payload is too small for its metadata.
+    """
 
     actual_bytes: int
-    """Number of bytes available in the ROS image payload."""
+    """
+    Number of bytes available in the ROS image payload.
+    """
 
     required_bytes: int
-    """Minimum number of bytes required by height and row step."""
+    """
+    Minimum number of bytes required by height and row step.
+    """
 
     def error_message(self) -> str:
         return (
@@ -159,15 +286,21 @@ class CVBridgeROSImagePayloadError(RoboKudoError, ValueError):
         return "provide image data that matches the ROS image height and step."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeUnsupportedImageData(RoboKudoError, ValueError):
-    """Raised when image data cannot be mapped to a ROS image encoding."""
+    """
+    Raised when image data cannot be mapped to a ROS image encoding.
+    """
 
     dtype: str
-    """Image array data type."""
+    """
+    Image array data type.
+    """
 
     channel_count: int
-    """Number of image channels."""
+    """
+    Number of image channels.
+    """
 
     def error_message(self) -> str:
         return (
@@ -181,12 +314,16 @@ class CVBridgeUnsupportedImageData(RoboKudoError, ValueError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeUnsupportedEncoding(RoboKudoError, ValueError):
-    """Raised when the cv_bridge workaround receives an unknown encoding."""
+    """
+    Raised when the cv_bridge workaround receives an unknown encoding.
+    """
 
     encoding: str
-    """Unsupported ROS image encoding."""
+    """
+    Unsupported ROS image encoding.
+    """
 
     def error_message(self) -> str:
         return f"Unsupported ROS image encoding '{self.encoding}'."
@@ -195,12 +332,16 @@ class CVBridgeUnsupportedEncoding(RoboKudoError, ValueError):
         return "use one of the ROS image encodings supported by CVBridgeWorkaround."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CVBridgeUnsupportedTargetEncoding(RoboKudoError, ValueError):
-    """Raised when the cv_bridge workaround cannot produce an encoding."""
+    """
+    Raised when the cv_bridge workaround cannot produce an encoding.
+    """
 
     target_encoding: str
-    """Requested target image encoding."""
+    """
+    Requested target image encoding.
+    """
 
     def error_message(self) -> str:
         return f"Unsupported desired encoding '{self.target_encoding}'."
@@ -209,25 +350,18 @@ class CVBridgeUnsupportedTargetEncoding(RoboKudoError, ValueError):
         return "request passthrough, bgr8, 32FC1, or add support for the desired conversion."
 
 
-@dataclass
-class StoredCameraTransformFrameMetadataMissing(RoboKudoError):
-    """Raised when stored camera transform frame metadata is missing."""
-
-    def error_message(self) -> str:
-        return "Stored CAMERA_TO_WORLD_TRANSFORM is missing frame-name metadata."
-
-    def suggest_correction(self) -> str:
-        return "Recreate the recording with the current storage format."
-
-
-@dataclass
+@dataclass(kw_only=True)
 class AnalysisPreconditionError(RoboKudoError, ABC):
-    """Base class for unmet analysis preconditions."""
+    """
+    Base class for unmet analysis preconditions.
+    """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CASCheckConfigurationError(AnalysisPreconditionError, ValueError):
-    """Raised when a CAS check annotator is not configured correctly."""
+    """
+    Raised when a CAS check annotator is not configured correctly.
+    """
 
     component_name: str
 
@@ -241,9 +375,11 @@ class CASCheckConfigurationError(AnalysisPreconditionError, ValueError):
         return "pass a callable via the 'func' parameter."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class CASCheckFailed(AnalysisPreconditionError):
-    """Raised when a configured CAS check condition fails."""
+    """
+    Raised when a configured CAS check condition fails.
+    """
 
     reason: str
 
@@ -255,15 +391,19 @@ class CASCheckFailed(AnalysisPreconditionError):
 
 
 class PointCloudThresholdRelation(StrEnum):
-    """Relative position of a point cloud size to a configured threshold."""
+    """
+    Relative position of a point cloud size to a configured threshold.
+    """
 
     BELOW = "below"
     ABOVE = "above"
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PointCloudThresholdError(AnalysisPreconditionError):
-    """Raised when point cloud size violates a configured threshold."""
+    """
+    Raised when point cloud size violates a configured threshold.
+    """
 
     point_count: int
     threshold: int
@@ -282,9 +422,11 @@ class PointCloudThresholdError(AnalysisPreconditionError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class PlaneModelMissing(AnalysisPreconditionError):
-    """Raised when an algorithm requires a plane model in the CAS."""
+    """
+    Raised when an algorithm requires a plane model in the CAS.
+    """
 
     context: str
 
@@ -297,9 +439,24 @@ class PlaneModelMissing(AnalysisPreconditionError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
+class PointCloudCameraModelMissing(AnalysisPreconditionError):
+    """
+    Raised when the CAS lacks the projection model for its point cloud.
+    """
+
+    def error_message(self) -> str:
+        return "The CAS contains no point cloud camera model."
+
+    def suggest_correction(self) -> str:
+        return "provide the camera model used to create the point cloud."
+
+
+@dataclass(kw_only=True)
 class PointCloudTooSmallForClustering(AnalysisPreconditionError):
-    """Raised when too few points are available for point-cloud clustering."""
+    """
+    Raised when too few points are available for point-cloud clustering.
+    """
 
     point_count: int
     minimum_point_count: int
@@ -315,9 +472,11 @@ class PointCloudTooSmallForClustering(AnalysisPreconditionError):
         return "adjust the clustering setup or provide a denser segmented point cloud."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class EmptyPointCloud(AnalysisPreconditionError):
-    """Raised when an algorithm requires a non-empty point cloud."""
+    """
+    Raised when an algorithm requires a non-empty point cloud.
+    """
 
     context: str
 
@@ -328,9 +487,11 @@ class EmptyPointCloud(AnalysisPreconditionError):
         return "verify that the upstream point cloud producer wrote points to the CAS."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class ImageContourMissing(AnalysisPreconditionError):
-    """Raised when an algorithm requires an image contour but none was found."""
+    """
+    Raised when an algorithm requires an image contour but none was found.
+    """
 
     context: str
 
@@ -343,22 +504,95 @@ class ImageContourMissing(AnalysisPreconditionError):
         return "check the image input and contour extraction thresholds."
 
 
-@dataclass
+@dataclass(kw_only=True)
+class RoboKudoAlreadyRunningError(RoboKudoError, RuntimeError):
+    """
+    Raised when a RoboKudo starts in a process another RoboKudo already runs in.
+
+    Both would share the one blackboard of the process, so each would read the
+    perception world of the other.
+    """
+
+    def error_message(self) -> str:
+        return "Another RoboKudo is already running in this process."
+
+    def suggest_correction(self) -> str:
+        return "close the running RoboKudo first, or run the second one in its own process."
+
+
+@dataclass(kw_only=True)
+class EngineRootIsNotAPipelineError(RoboKudoError, TypeError):
+    """
+    Raised when RoboKudo starts an analysis engine whose tree is not rooted at a
+    pipeline.
+    """
+
+    analysis_engine_name: str
+    """
+    The name of the analysis engine.
+    """
+
+    root_type: type
+    """
+    The type of the root of the tree the analysis engine builds.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The analysis engine '{self.analysis_engine_name}' builds a tree rooted at "
+            f"a {self.root_type.__name__}, so RoboKudo has no pipeline whose passes it "
+            f"could put into the world."
+        )
+
+    def suggest_correction(self) -> str:
+        return "make a Pipeline the root of the tree the analysis engine builds."
+
+
+@dataclass(kw_only=True)
+class UnknownWorldFrameError(RoboKudoError, LookupError):
+    """
+    Raised when a camera pose is measured against a frame a world with bodies does not
+    hold.
+    """
+
+    world_frame: str
+    """
+    The name of the frame the camera pose was measured against.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"The camera pose was measured against the frame '{self.world_frame}', "
+            f"which the perception world does not hold. Perception adds a world frame "
+            f"only to an empty world, since it cannot tell where the frame belongs."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "measure the camera pose against a frame of the perception world, such as "
+            "its root, or make the camera frame a body of that world."
+        )
+
+
+@dataclass(kw_only=True)
 class WorldDescriptorError(RoboKudoError, ABC):
-    """Base class for world descriptor related errors."""
+    """
+    Base class for world descriptor related errors.
+    """
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WorldDescriptorLoadError(WorldDescriptorError, RuntimeError):
-    """Raised when loading a world descriptor fails."""
+    """
+    Raised when loading a world descriptor fails.
+    """
 
     ros_package: str
     module_name: str
 
     def error_message(self) -> str:
         return (
-            f"Failed to load world descriptor "
-            f"'{self.ros_package}.{self.module_name}'."
+            f"Failed to load world descriptor '{self.ros_package}.{self.module_name}'."
         )
 
     def suggest_correction(self) -> str:
@@ -368,9 +602,11 @@ class WorldDescriptorLoadError(WorldDescriptorError, RuntimeError):
         )
 
 
-@dataclass
+@dataclass(kw_only=True)
 class WorldDescriptorBootstrapError(WorldDescriptorError, RuntimeError):
-    """Raised when merging or removing world descriptor content fails."""
+    """
+    Raised when merging or removing world descriptor content fails.
+    """
 
     operation: str
 
@@ -382,3 +618,103 @@ class WorldDescriptorBootstrapError(WorldDescriptorError, RuntimeError):
             "inspect the original chained exception for the underlying world model "
             "operation that failed."
         )
+
+
+# %% Analysis data contracts
+
+
+@dataclass(kw_only=True)
+class ObjectGeometryMissing(WorldDescriptorError, ValueError):
+    """
+    A world object declares no supported geometry.
+    """
+
+    object_name: str
+    """
+    Name of the object without geometry.
+    """
+
+    def error_message(self) -> str:
+        return f"Object {self.object_name!r} requires mesh, box or cylinder dimensions."
+
+    def suggest_correction(self) -> str:
+        return "Configure a mesh path, box dimensions or cylinder dimensions."
+
+
+@dataclass(kw_only=True)
+class RegionParentMissing(WorldDescriptorError, ValueError):
+    """
+    A world region references a missing parent body.
+    """
+
+    region_name: str
+    """
+    Name of the region being attached.
+    """
+
+    parent_name: str
+    """
+    Requested parent body name.
+    """
+
+    def error_message(self) -> str:
+        return f"Region {self.region_name!r} references missing parent {self.parent_name!r}."
+
+    def suggest_correction(self) -> str:
+        return "Add the parent body or select an existing parent name."
+
+
+# %% Bounding box projection
+@dataclass(kw_only=True)
+class BoundingBoxDepthMissing(RoboKudoError, ValueError):
+    """
+    A bounding box has a corner on the camera plane.
+    """
+
+    def error_message(self) -> str:
+        return "A bounding box corner has zero optical depth and cannot be projected."
+
+    def suggest_correction(self) -> str:
+        return "Provide a bounding box whose corners have nonzero optical depth."
+
+
+@dataclass(kw_only=True)
+class DetectionModelNotConfigured(RoboKudoError, ValueError):
+    """
+    Raised when an annotator is given no model to load.
+    """
+
+    annotator_name: str
+    """
+    Name of the annotator that has no model configured.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"{self.annotator_name} has neither a pretrained model nor weights inside "
+            f"a ROS package configured."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "set 'pretrained_model', or set both 'ros_package_name' and "
+            "'weights_path' in the annotator's parameters."
+        )
+
+
+@dataclass(kw_only=True)
+class ParentPipelineMissing(RoboKudoError, RuntimeError):
+    """
+    Raised when a behaviour that operates on its pipeline is not part of one.
+    """
+
+    behaviour_name: str
+    """
+    Name of the behaviour without a parent pipeline.
+    """
+
+    def error_message(self) -> str:
+        return f"{self.behaviour_name} is not part of a Pipeline."
+
+    def suggest_correction(self) -> str:
+        return "add the behaviour as a descendant of a Pipeline."

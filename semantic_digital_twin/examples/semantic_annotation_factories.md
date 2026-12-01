@@ -23,8 +23,9 @@ They are ideal for quickly setting up generic geometries of environments without
 and semantic annotations manually.
 
 Each factory has a specification counterpart: `create_with_new_body_in_world` builds the annotation
-in a world right away, while `get_specification` (fed by `get_default_root_specification`)
-returns the same geometry as a reusable specification you can materialize later. See
+in a world right away, while `get_annotation_specification` (fed by
+`get_default_root_kinematic_structure_entity_specification`) returns the same geometry as a reusable specification you
+can materialize later. See
 [](building-worlds-with-specifications) for when to prefer one over the other.
 
 Used Concepts:
@@ -36,7 +37,7 @@ Used Concepts:
 ## Create a drawer with a handle
 
 ```{code-cell} ipython3
-from semantic_digital_twin.spatial_types.spatial_types import HomogeneousTransformationMatrix
+from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix
 from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle
 from semantic_digital_twin.spatial_computations.raytracer import RayTracer
 from semantic_digital_twin.world_description.geometry import Scale
@@ -59,7 +60,7 @@ with world.modify_world():
         world=world,
         scale=Scale(0.05, 0.02, 0.1)
     )
-    drawer.add(handle)
+    drawer.add(part=handle)
 
 assert drawer.handle is handle
 assert drawer in world.semantic_annotations

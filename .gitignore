@@ -19,7 +19,6 @@ msg/_*.py
 *muh*
 *.txt
 *.png
-!.claude/skills/plan-dashboard/example/screenshots/*.png
 *.lprof
 tmp_data/
 tmp/
@@ -159,6 +158,29 @@ class_diagram.pdf
 *_rdr.dot
 *_rdr.svg
 
-# Personal, per-user Claude Code memory (populated by .claude/hooks/session-start.sh
-# from the claude/personal-notes branch). Never committed on any branch.
+# Personal, per-user Claude Code memory. Never committed on any branch.
 CLAUDE.local.md
+
+# Personal, per-user Claude Code settings. Never committed on any branch - shared
+# project settings live in a committed .claude/settings.json instead.
+.claude/settings.local.json
+
+# ORMatic generates every package's ormatic_interface.py from its dataclasses, so the
+# repository builds them (scripts/regenerate_all_orm.py) instead of tracking them.
+# Tracking a generated file made every branch switch fail while a checkout held its own
+# copy, which is what git refuses to overwrite.
+**/ormatic_interface.py
+
+# Local data produced by the Python coverage checks.
+/.coverage
+/.coverage.*
+
+# Some robokudo annotators have default models downloaded
+robokudo/src/robokudo/models/
+
+# The collision matrix test writes its SRDF into the directory pytest runs from
+/test.srdf
+/test/test.srdf
+
+# temporary files a file is written to before it replaces its destination
+.pending_writes/

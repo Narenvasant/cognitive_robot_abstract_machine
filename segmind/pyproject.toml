@@ -6,7 +6,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "segmind"
-dynamic = ["version", "dependencies"]
+dynamic = ["version"]
+dependencies = [
+    "cramph>=26.11.0",
+    "krrood-core>=26.11.0",
+    "krrood-eql>=26.11.0",
+    "krrood-ormatic>=26.11.0",
+    "krrood-random-events>=26.11.0",
+    "semantic_digital_twin>=26.11.0",
+    "krrood_spatial_math[casadi]>=26.11.0",
+]
 description = "Annotates activitiy episodes represented by meshes moving in a 3D environment with the corresponding events, actions and activities."
 readme = "README.md"
 authors = [{ name = "Abdelrhman Bassiouny", email = "abassiou@uni-bremen.de" }, { name = "Sorin Arion", email = "sorin@uni-bremen.de"}]
@@ -15,7 +24,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 keywords = ["robotics", "knowledge", "memories", "episodic", "pycram"]
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 
 
 [tool.setuptools.packages.find]
@@ -23,8 +32,17 @@ where = ["src"]
 include = ["segmind*"]
 
 [tool.setuptools.dynamic]
-version = {attr = "segmind.__version__"}
-dependencies = { file = ["requirements.txt"] }
+version = {attr = "segmind._version.__version__"}
+
+[dependency-groups]
+workspace = [
+    "coraplex",
+    "cramph",
+    "krrood",
+    "krrood_spatial_math",
+    "krrood-random-events",
+    "semantic_digital_twin",
+]
 
 [project.urls]
 Homepage = "https://github.com/cram2/cognitive_robot_abstract_machine"

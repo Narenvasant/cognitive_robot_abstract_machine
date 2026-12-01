@@ -1,20 +1,28 @@
 from __future__ import annotations
 
+import logging
+import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Optional
 
-from rclpy.node import Node
+import numpy as np
+from krrood.patterns.classproperty import classproperty
 from rclpy.publisher import Publisher
 from rclpy.qos import QoSProfile, DurabilityPolicy
+from visualization_msgs.msg import MarkerArray
+
 from semantic_digital_twin.adapters.ros.msg_converter import SemDTToRos2Converter
-from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher
+from semantic_digital_twin.adapters.ros.ros2_node import HasROS2Node
+from semantic_digital_twin.adapters.ros.tf_publisher import TFPublisher, TfFrameNames
 from semantic_digital_twin.adapters.ros.visualization.collision_viz_marker import (
     CollisionVisualizationMarkerPublisher,
 )
 from semantic_digital_twin.callbacks.callback import ModelChangeCallback
-from visualization_msgs.msg import MarkerArray
+from semantic_digital_twin.exceptions import WorldHasMultipleTfPublishersError
+from semantic_digital_twin.world_description.geometry import Mesh, Shape
+
+logger = logging.getLogger(__name__)
 
 
 class ShapeSource(Enum):
@@ -38,22 +46,85 @@ class ShapeSource(Enum):
     """
 
 
-@dataclass(eq=False)
-class VizMarkerPublisher(ModelChangeCallback):
+@dataclass(kw_only=True)
+class RvizLoadableMeshes:
+    """
+    Replaces each mesh RViz cannot load with parts it can.
+
+    RViz counts the faces of a mesh with fewer than 65536 vertices with a 16 bit counter
+    (ros2/rviz#1913), so it crashes on such a mesh with more faces.
+    """
+
+    part_filenames: dict[str, list[str]] = field(default_factory=dict)
+    """
+    The files of the parts of every mesh file looked at so far, by the mesh's file name,
+    empty for a mesh RViz loads as it is.
+    """
+
+    @classproperty
+    def largest_16_bit_count(cls) -> int:
+        """
+        :return: The most vertices a mesh RViz gives 16 bit indices can have, and the most
+            faces RViz counts in such a mesh.
+        """
+        return 2**16 - 1
+
+    def loadable_shapes(self, *, shapes: list[Shape]) -> list[Shape]:
+        """
+        :param shapes: The shapes to show.
+        :return: ``shapes``, with every mesh RViz cannot load replaced by its parts, each
+            keeping the mesh's origin, scale, color and texture.
+        """
+        loadable = []
+        for shape in shapes:
+            parts = self._part_filenames(mesh=shape) if isinstance(shape, Mesh) else []
+            if not parts:
+                loadable.append(shape)
+                continue
+            loadable.extend(replace(shape, filename=part) for part in parts)
+        return loadable
+
+    def _part_filenames(self, *, mesh: Mesh) -> list[str]:
+        """
+        :param mesh: The mesh to split.
+        :return: The files of the parts of ``mesh``, each with at most
+            :attr:`largest_16_bit_count` faces, or none if RViz loads it as it is.
+        """
+        if mesh.filename in self.part_filenames:
+            return self.part_filenames[mesh.filename]
+        # RViz reads the file itself, so the vertices are counted as the file stores
+        # them rather than welded.
+        stored_mesh = mesh.stored_mesh
+        face_count = len(stored_mesh.faces)
+        part_filenames = []
+        if (
+            face_count > self.largest_16_bit_count
+            and len(stored_mesh.vertices) <= self.largest_16_bit_count
+        ):
+            part_count = math.ceil(face_count / self.largest_16_bit_count)
+            part_filenames = [
+                Mesh.from_trimesh(
+                    mesh=stored_mesh.submesh([part_faces], append=True)
+                ).filename
+                for part_faces in np.array_split(np.arange(face_count), part_count)
+            ]
+        self.part_filenames[mesh.filename] = part_filenames
+        return part_filenames
+
+
+@dataclass(eq=False, kw_only=True)
+class VizMarkerPublisher(ModelChangeCallback, HasROS2Node):
     """
     Publishes the world model as a visualization marker.
+
+    Markers are stamped with, and namespaced by, the frame names the world's tf
+    publisher hands out, so equally named bodies are told apart the same way in both.
     .. warning:: Relies on the tf tree to correctly position the markers.
-        Use TFPublisher to publish the tf tree.
     .. warning:: To see something in Rviz you must:
         1. add a MarkerArray plugin,
         2. set the current topic name,
         3. set DurabilityPolicy.TRANSIENT_LOCAL,
         4. make sure that the fixed frame is the tf root.
-    """
-
-    node: Node = field(kw_only=True)
-    """
-    The ROS2 node that will be used to publish the visualization marker.
     """
 
     topic_name: str = "/semworld/viz_marker"
@@ -88,16 +159,27 @@ class VizMarkerPublisher(ModelChangeCallback):
     )
     """QoS profile for the publisher."""
 
-    _tf_publisher: Optional[TFPublisher] = field(init=False, default=None)
+    tf_publisher: TFPublisher | None = field(default=None, kw_only=True)
     """
-    Reference to a tf publisher created by this class.
+    The publisher of the tf tree the markers are positioned in.
+
+    Defaults to whatever already publishes the tf tree of the world, and to a publisher
+    started here while nothing does.
     """
 
-    _collision_publisher: Optional[CollisionVisualizationMarkerPublisher] = field(
+    _collision_publisher: CollisionVisualizationMarkerPublisher | None = field(
         init=False, default=None
     )
     """
     Reference to a collision marker publisher created by this class.
+    """
+
+    _started_tf_publisher: TFPublisher | None = field(init=False, default=None)
+    """
+    The tf publisher started here, which is therefore stopped here as well.
+
+    Stays empty for a publisher that was given or that already published the tf tree of
+    the world, since those outlive this one.
     """
 
     _publisher: Publisher = field(init=False)
@@ -105,21 +187,57 @@ class VizMarkerPublisher(ModelChangeCallback):
     The ROS publisher for the marker.
     """
 
+    _rviz_loadable_meshes: RvizLoadableMeshes = field(
+        init=False, default_factory=RvizLoadableMeshes
+    )
+    """
+    The parts RViz can load of the meshes published so far.
+    """
+
     def __post_init__(self):
         super().__post_init__()
 
+        if self.tf_publisher is None:
+            self.tf_publisher = self._tf_publisher_of_world()
         self.publisher = self.node.create_publisher(
             MarkerArray, self.topic_name, self.qos_profile
         )
         time.sleep(0.2)
         self.notify_model_change()
+        logger.info(
+            f"VizMarkerPublisher started. Fixed frame is {self._world.root.name}"
+        )
         time.sleep(0.2)
 
-    def with_tf_publisher(self):
+    def _tf_publisher_of_world(self) -> TFPublisher:
         """
-        Launches a tf publisher in conjunction with the VizMarkerPublisher.
+        :raises WorldHasMultipleTfPublishersError: If several publishers publish the tf
+            tree of the world.
+        :return: the publisher of the world's tf tree, started here while nothing
+            publishes it.
         """
-        self._tf_publisher = TFPublisher(_world=self._world, node=self.node)
+        publishers = TFPublisher.all_callbacks_of_this_type_from_world(self._world)
+        if len(publishers) > 1:
+            raise WorldHasMultipleTfPublishersError(
+                world=self._world, publisher_count=len(publishers)
+            )
+        if publishers:
+            return publishers[0]
+        self._started_tf_publisher = TFPublisher(_world=self._world, node=self.node)
+        return self._started_tf_publisher
+
+    def stop(self):
+        """
+        Deregister this publisher and stop the publishers it started.
+
+        Anything left running publishes on a node that may already be gone, and a world
+        outliving this publisher would keep notifying it.
+        """
+        if self._collision_publisher is not None:
+            self._collision_publisher.stop()
+        if self._started_tf_publisher is not None:
+            self._started_tf_publisher.stop()
+        super().stop()
 
     def with_collision_visualization(self, **kwargs):
         """
@@ -130,13 +248,6 @@ class VizMarkerPublisher(ModelChangeCallback):
         self._collision_publisher = CollisionVisualizationMarkerPublisher(
             node=self.node, world=self._world, **kwargs
         )
-
-    def with_tf_and_collision_visualization(self):
-        """
-        Create a publisher for tf and collision checks.
-        """
-        self.with_tf_publisher()
-        self.with_collision_visualization()
 
     def _select_shapes(self, body):
         if self.shape_source is ShapeSource.VISUAL_ONLY:
@@ -149,24 +260,45 @@ class VizMarkerPublisher(ModelChangeCallback):
 
     def on_model_change(self, **kwargs):
         self.markers = MarkerArray()
+        frame_names = self.tf_publisher.tf_model_callback.frame_names
         for body in self._world.bodies:
-            shapes = self._select_shapes(body)
-            self._add_markers_for_shapes(shapes, str(body.name))
+            self._add_markers_for_shapes(
+                shapes=self._select_shapes(body),
+                marker_ns=frame_names.assign(body),
+                frame_names=frame_names,
+            )
 
         for region in self._world.regions:
             self._add_markers_for_shapes(
-                region.area.shapes, str(region.name), force_alpha=self.region_alpha
+                shapes=region.area.shapes,
+                marker_ns=frame_names.assign(region),
+                frame_names=frame_names,
+                force_alpha=self.region_alpha,
             )
 
         self.publisher.publish(self.markers)
 
     def _add_markers_for_shapes(
-        self, shapes, marker_ns, force_alpha: Optional[float] = None
-    ):
-        if not shapes:
-            return
-        for i, shape in enumerate(shapes):
+        self,
+        *,
+        shapes: list[Shape],
+        marker_ns: str,
+        frame_names: TfFrameNames,
+        force_alpha: float | None = None,
+    ) -> None:
+        """
+        Adds a marker for every shape to :attr:`markers`, a mesh RViz cannot load as one
+        marker per part it can.
+
+        :param shapes: The shapes to add markers for.
+        :param marker_ns: The namespace of the markers.
+        :param frame_names: The tf frame names the markers are positioned in.
+        :param force_alpha: The transparency of every marker, instead of the shapes' own.
+        """
+        loadable_shapes = self._rviz_loadable_meshes.loadable_shapes(shapes=shapes)
+        for i, shape in enumerate(loadable_shapes):
             marker = SemDTToRos2Converter.convert(shape)
+            marker.header.frame_id = frame_names.assign(shape.origin.reference_frame)
             if force_alpha is not None:
                 marker.color.a = force_alpha
             elif not marker.mesh_use_embedded_materials:
