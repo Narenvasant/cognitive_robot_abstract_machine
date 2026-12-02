@@ -29,7 +29,10 @@ from causallearn.search.PermutationBased.GRaSP import (
     grasp as greedy_relaxations_of_the_sparsest_permutation,
 )
 from causallearn.search.ScoreBased.GES import ges as greedy_equivalence_search
-from causallearn.score.LocalScoreFunction import local_score_BDeu
+from causallearn.score.LocalScoreFunction import (
+    local_score_BDeu,
+    local_score_BIC_from_cov,
+)
 from causallearn.score.LocalScoreFunctionClass import LocalScoreClass
 from causallearn.utils.DAG2CPDAG import dag2cpdag
 from causallearn.utils.GESUtils import (
@@ -73,6 +76,7 @@ from krrood.probabilistic_models.causal_structure.exceptions import (
     KnowledgeContradiction,
     KnowledgeContradictionKind,
     KnowledgeContradictsLearnedStructure,
+    NonNumericColumns,
     QuerySpansSeveralParts,
     TooFewVariablesToScore,
     UnsupportedKnowledgeUnderLatentConfounding,
@@ -104,31 +108,74 @@ from krrood.probabilistic_models.probabilistic_circuit.relational.relational_pro
 
 class ConditionalIndependenceTest(StrEnum):
     """
-    The conditional independence tests the Peter-Clark algorithm can run on discretized
-    columns, by the name causal-learn gives them.
+    The conditional independence tests the constraint-based learners can run, by the
+    name causal-learn gives them.
     """
 
     G_SQUARED = "gsq"
     """
-    The likelihood-ratio G² test.
+    The likelihood-ratio G² test on discretized columns.
     """
 
     CHI_SQUARED = "chisq"
     """
-    Pearson's χ² test.
+    Pearson's χ² test on discretized columns.
     """
+
+    FISHER_Z = "fisherz"
+    """
+    Fisher's z test of the partial correlation, as the Peter-Clark algorithm uses it
+    :cite:p:`kalisch2007estimating`; it assumes linear Gaussian columns.
+    """
+
+    KERNEL = "kci"
+    """
+    The kernel-based conditional independence test :cite:p:`zhang2011kernel`, which
+    assumes no form of the dependence; its cost grows cubically with the rows.
+    """
+
+    RANDOMIZED_KERNEL = "rcit"
+    """
+    The randomized conditional independence test :cite:p:`strobl2018approximate`, which
+    approximates :attr:`KERNEL` with random Fourier features at a cost linear in the
+    rows.
+    """
+
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether the test runs on discretized columns rather than numbers.
+        """
+        return self in (
+            ConditionalIndependenceTest.G_SQUARED,
+            ConditionalIndependenceTest.CHI_SQUARED,
+        )
 
 
 class GraphScore(StrEnum):
     """
-    The scores greedy equivalence search can rate a graph of discretized columns by, by
-    the name causal-learn gives them.
+    The scores the score-based learners can rate a graph by, by the name causal-learn
+    gives them.
     """
 
     BAYESIAN_DIRICHLET_EQUIVALENT_UNIFORM = "local_score_BDeu"
     """
     The Bayesian Dirichlet equivalent uniform score :cite:p:`heckerman1995learning`.
     """
+
+    BAYESIAN_INFORMATION_CRITERION = "local_score_BIC"
+    """
+    The Bayesian information criterion :cite:p:`schwarz1978estimating` of a linear
+    Gaussian model, consistent for such columns :cite:p:`chickering2002optimal`.
+    """
+
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether the score rates a graph of discretized columns rather than
+            numbers.
+        """
+        return self is GraphScore.BAYESIAN_DIRICHLET_EQUIVALENT_UNIFORM
 
     @property
     def local_score_function(self) -> Callable[..., float]:
@@ -138,6 +185,19 @@ class GraphScore(StrEnum):
         match self:
             case GraphScore.BAYESIAN_DIRICHLET_EQUIVALENT_UNIFORM:
                 return local_score_BDeu
+            case GraphScore.BAYESIAN_INFORMATION_CRITERION:
+                return local_score_BIC_from_cov
+
+    def parameters(self, *, penalty_coefficient: float) -> dict[str, float] | None:
+        """
+        :param penalty_coefficient: How much each parameter of the model costs, in units
+            of the logarithm of the rows; 0.5 is Schwarz's criterion.
+        :return: The parameters causal-learn's score takes; ``None`` for one without a
+            penalty to set.
+        """
+        if self is GraphScore.BAYESIAN_INFORMATION_CRITERION:
+            return {"lambda_value": penalty_coefficient}
+        return None
 
 
 class AdjacencyMatrixMark(IntEnum):
@@ -277,11 +337,10 @@ class DiscretizedTableStructureLearner(
             if node.name not in copies and rows[node.name].nunique() > 1
         ]
         tested_names = [node.name for node in tested]
-        levels = self.discretizer.fit_transform(rows[tested_names])
         return self.graph_class.from_edges(
             nodes=nodes,
             edges=self.learn_edges(
-                levels=levels.to_numpy(dtype=np.int64),
+                levels=self.encode(columns=rows[tested_names]),
                 nodes=tested,
                 domain_knowledge=self.to_causal_learn_knowledge(
                     domain_knowledge=domain_knowledge.restricted_to(tested_names)
@@ -293,6 +352,32 @@ class DiscretizedTableStructureLearner(
             ],
         )
 
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether the learner runs on discretized columns rather than numbers.
+        """
+        return True
+
+    def encode(self, *, columns: pd.DataFrame) -> npt.NDArray:
+        """
+        :param columns: The columns to learn from.
+        :return: The columns discretized by :attr:`discretizer` if :attr:`needs_levels`,
+            else scaled to zero mean and unit variance.
+        :raises NonNumericColumns: If numbers are needed and a column holds none.
+        """
+        if self.needs_levels:
+            return self.discretizer.fit_transform(columns).to_numpy(dtype=np.int64)
+        non_numeric = [
+            name
+            for name in columns.columns
+            if not pd.api.types.is_numeric_dtype(columns[name])
+        ]
+        if non_numeric:
+            raise NonNumericColumns(column_names=non_numeric)
+        numbers = columns.to_numpy(dtype=np.float64)
+        return (numbers - numbers.mean(axis=0)) / numbers.std(axis=0)
+
     @abstractmethod
     def learn_edges(
         self,
@@ -302,7 +387,8 @@ class DiscretizedTableStructureLearner(
         domain_knowledge: CausalLearnKnowledge,
     ) -> list[GraphEdge]:
         """
-        :param levels: The discretized columns, one per node, in the order of the nodes.
+        :param levels: The columns as :meth:`encode` gives them, one per node, in the
+            order of the nodes.
         :param nodes: The nodes to learn the edges between.
         :param domain_knowledge: What is known about them in advance.
         :return: The learned edges between them.
@@ -456,6 +542,13 @@ class PeterClarkStructureLearner(DiscretizedTableStructureLearner[CausalGraph]):
     The conditional independence test.
     """
 
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether :attr:`independence_test` runs on discretized columns.
+        """
+        return self.independence_test.needs_levels
+
     def learn_edges(
         self,
         *,
@@ -491,6 +584,27 @@ class ScoreBasedStructureLearner(DiscretizedTableStructureLearner[CausalGraph], 
     """
     The score of a graph.
     """
+
+    penalty_coefficient: float = 0.5
+    """
+    How much each parameter of a model costs under the Bayesian information criterion,
+    in units of the logarithm of the rows: Schwarz's 0.5, which causal-learn's GRaSP and
+    BOSS would otherwise set to 2; unused by the BDeu score.
+    """
+
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether :attr:`score` rates a graph of discretized columns.
+        """
+        return self.score.needs_levels
+
+    @property
+    def score_parameters(self) -> dict[str, float] | None:
+        """
+        :return: The parameters causal-learn's score takes.
+        """
+        return self.score.parameters(penalty_coefficient=self.penalty_coefficient)
 
     @classproperty
     def minimum_variable_count(cls) -> int:
@@ -543,7 +657,9 @@ class GreedyEquivalenceSearchStructureLearner(ScoreBasedStructureLearner):
     def search(
         self, *, levels: npt.NDArray[np.integer], names: list[str]
     ) -> GeneralGraph:
-        return greedy_equivalence_search(levels, self.score, node_names=names)["G"]
+        return greedy_equivalence_search(
+            levels, self.score, node_names=names, parameters=self.score_parameters
+        )["G"]
 
 
 @dataclass(kw_only=True)
@@ -581,6 +697,7 @@ class GreedyRelaxationsOfTheSparsestPermutationStructureLearner(
             levels,
             score_func=self.score,
             depth=self.maximum_tuck_depth,
+            parameters=self.score_parameters,
             verbose=False,
             node_names=names,
         )
@@ -605,6 +722,11 @@ class BackwardEquivalenceSearch:
     The score of a graph.
     """
 
+    score_parameters: dict[str, float] | None = None
+    """
+    The parameters causal-learn's score takes, see :meth:`GraphScore.parameters`.
+    """
+
     def improve(self, *, equivalence_class: GeneralGraph) -> GeneralGraph:
         """
         :param equivalence_class: A completed partially directed graph over the
@@ -615,7 +737,7 @@ class BackwardEquivalenceSearch:
         score_function = LocalScoreClass(
             data=self.levels,
             local_score_fun=self.score.local_score_function,
-            parameters=None,
+            parameters=self.score_parameters,
         )
         cached_local_scores = {}
         graph = equivalence_class
@@ -639,7 +761,7 @@ class BackwardEquivalenceSearch:
                         parents[second],
                         cached_local_scores,
                         score_function,
-                        None,
+                        self.score_parameters,
                     )
                     if change > best_change:
                         best_change, best_deletion = change, deletion
@@ -672,9 +794,15 @@ class BestOrderScoreSearchStructureLearner(ScoreBasedStructureLearner):
         self, *, levels: npt.NDArray[np.integer], names: list[str]
     ) -> GeneralGraph:
         random.seed(self.seed)
-        return BackwardEquivalenceSearch(levels=levels, score=self.score).improve(
+        return BackwardEquivalenceSearch(
+            levels=levels, score=self.score, score_parameters=self.score_parameters
+        ).improve(
             equivalence_class=best_order_score_search(
-                levels, score_func=self.score, verbose=False, node_names=names
+                levels,
+                score_func=self.score,
+                parameters=self.score_parameters,
+                verbose=False,
+                node_names=names,
             )
         )
 
@@ -706,11 +834,17 @@ class FastCausalInferenceStructureLearner(
     The conditional independence test.
     """
 
+    @property
+    def needs_levels(self) -> bool:
+        """
+        :return: Whether :attr:`independence_test` runs on discretized columns.
+        """
+        return self.independence_test.needs_levels
+
     maximum_conditioning_set_size: int | None = None
     """
     How many variables a test may condition on; ``None`` for no limit.
     """
-
     maximum_discriminating_path_length: int | None = None
     """
     How long a discriminating path may be that orients an edge; ``None`` for no limit.

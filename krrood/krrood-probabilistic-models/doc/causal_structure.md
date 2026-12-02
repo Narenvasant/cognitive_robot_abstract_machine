@@ -80,6 +80,11 @@ supplies or checks that set. Estimation stays in the circuit; nothing in
   the maximally oriented graph, and raise `KnowledgeContradictsLearnedStructure` where
   the knowledge contradicts the found graph: a directed edge it forbids, a required edge
   missing or reversed, or an adjacency forbidden both ways.
+  On numbers, the constraint-based learners test with Fisher's z (linear Gaussian
+  columns), the kernel-based test or its randomized approximation (any dependence), and
+  the score-based ones score with the Bayesian information criterion, its penalty set
+  to Schwarz's 0.5 unless given; the columns are then scaled to unit variance instead of
+  discretized, and a column holding no numbers raises `NonNumericColumns`.
   `learning.FastCausalInferenceStructureLearner` allows hidden confounders, see
   {ref}`section:hidden-confounders`.
   `learning.RelationalCausalStructureLearner` does the same with any learner on a
