@@ -10,6 +10,7 @@ from enum import StrEnum
 from krrood.patterns.classproperty import classproperty
 from krrood.probabilistic_models.causal_structure.learning import (
     ChangingDistributionStructureLearner,
+    DirectLinearNonGaussianStructureLearner,
     ExactScoreSearchStructureLearner,
     ConditionalIndependenceTest,
     GraphScore,
@@ -131,6 +132,12 @@ class BenchmarkLearner(StrEnum):
     information criterion on numbers.
     """
 
+    DIRECT_LINEAR_NON_GAUSSIAN = "DirectLiNGAM"
+    """
+    DirectLiNGAM :cite:p:`shimizu2011directlingam` on numbers, which identifies the
+    graph itself under linear relations with non-Gaussian noise.
+    """
+
     CHANGING_DISTRIBUTION_G_SQUARED = "CD-NOD phases 1–2 (G²)"
     """
     Phases 1 and 2 of CD-NOD :cite:p:`huang2020causal` with the G² test, the regime as
@@ -212,16 +219,20 @@ class BenchmarkLearner(StrEnum):
             BenchmarkLearner.BEST_ORDER_SCORE_SEARCH_INFORMATION_CRITERION,
             BenchmarkLearner.EXACT_SEARCH_INFORMATION_CRITERION,
             BenchmarkLearner.CHANGING_DISTRIBUTION_G_SQUARED,
+            BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN,
         )
 
     @property
     def assumed_mechanisms(self) -> set[Mechanism]:
         """
         :return: The mechanisms the assumptions of the learner's test or score cover:
-            linear Gaussian ones for Fisher's z and the information criterion, every
-            continuous one for the kernel tests, the discrete ones otherwise.
+            linear Gaussian ones for Fisher's z and the information criterion, linear
+            non-Gaussian ones for DirectLiNGAM, every continuous one for the kernel
+            tests, the discrete ones otherwise.
         """
         match self:
+            case BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN:
+                return {Mechanism.LINEAR_NON_GAUSSIAN}
             case (
                 BenchmarkLearner.PETER_CLARK_FISHER_Z
                 | BenchmarkLearner.FAST_CAUSAL_INFERENCE_FISHER_Z
@@ -264,6 +275,8 @@ class BenchmarkLearner(StrEnum):
                 return BestOrderScoreSearchStructureLearner()
             case BenchmarkLearner.EXACT_SEARCH_INFORMATION_CRITERION:
                 return ExactScoreSearchStructureLearner()
+            case BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN:
+                return DirectLinearNonGaussianStructureLearner()
             case BenchmarkLearner.CHANGING_DISTRIBUTION_G_SQUARED:
                 return ChangingDistributionStructureLearner(
                     context_name=DatasetSpecification.context_name
@@ -332,6 +345,8 @@ class BenchmarkLearner(StrEnum):
         """
         if self.allows_hidden_causes:
             return IdentifiedClass.PARTIAL_ANCESTRAL_GRAPH
+        if self is BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN:
+            return IdentifiedClass.DIRECTED_ACYCLIC_GRAPH
         if self.takes_context:
             return IdentifiedClass.EQUIVALENCE_CLASS_WITH_CONTEXT
         return IdentifiedClass.EQUIVALENCE_CLASS

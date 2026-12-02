@@ -56,6 +56,11 @@ class IdentifiedClass(StrEnum):
     context column pointing away from it.
     """
 
+    DIRECTED_ACYCLIC_GRAPH = "directed acyclic graph"
+    """
+    The true graph itself.
+    """
+
     PARTIAL_ANCESTRAL_GRAPH = "partial ancestral graph"
     """
     The partial ancestral graph, defined without tiers only.
@@ -133,6 +138,8 @@ class GraphTruth:
             return self.graph.partial_ancestral_graph()
         if self.graph.hidden:
             return None
+        if identified is IdentifiedClass.DIRECTED_ACYCLIC_GRAPH:
+            return self.graph.causal_graph()
         if identified is IdentifiedClass.EQUIVALENCE_CLASS:
             return self.equivalence_class(knowledge=knowledge)
         context = DatasetSpecification.context_name

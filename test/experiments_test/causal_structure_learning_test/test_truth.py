@@ -78,6 +78,20 @@ def test_the_context_orients_its_edges_in_the_true_class():
     ] == [(True, DatasetSpecification.context_name, "A"), (True, "A", "B")]
 
 
+def test_the_directed_acyclic_graph_keeps_every_direction_of_the_chain():
+    truth = chain_truth()
+
+    graph = truth.graph_in_class(
+        identified=IdentifiedClass.DIRECTED_ACYCLIC_GRAPH,
+        knowledge=DomainCausalKnowledge(),
+    )
+
+    assert {(edge.parent.name, edge.child.name) for edge in graph.edges()} == {
+        ("A", "B"),
+        ("B", "C"),
+    }
+
+
 def test_an_equivalence_class_has_no_true_graph_with_hidden_nodes():
     truth = GraphTruth(graph=noisy_or_fork(hidden=["Z"]).graph)
 

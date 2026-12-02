@@ -137,6 +137,34 @@ def test_changing_distribution_is_scored_against_the_class_with_its_context():
     )
 
 
+def test_direct_lingams_assumptions_hold_only_for_linear_non_gaussian_columns():
+    specifications = [
+        DatasetSpecification(
+            mechanism=mechanism,
+            node_count=6,
+            hidden_count=0,
+            sample_count=1000,
+            seed_sequence=ComparableSeedSequence(entropy=(0,)),
+        )
+        for mechanism in Mechanism
+    ]
+
+    assert {
+        specification.mechanism
+        for specification in specifications
+        if BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN.assumptions_hold(
+            specification=specification
+        )
+    } == {Mechanism.LINEAR_NON_GAUSSIAN}
+
+
+def test_direct_lingam_is_scored_against_the_true_graph_itself():
+    assert (
+        BenchmarkLearner.DIRECT_LINEAR_NON_GAUSSIAN.identified_class
+        is IdentifiedClass.DIRECTED_ACYCLIC_GRAPH
+    )
+
+
 # %% paired tests
 
 

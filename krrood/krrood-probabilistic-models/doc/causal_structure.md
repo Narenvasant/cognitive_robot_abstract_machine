@@ -90,6 +90,11 @@ supplies or checks that set. Estimation stays in the circuit; nothing in
   (Silander and Myllymäki, 2006) on continuous columns, restricted by the knowledge,
   and returns its equivalence class oriented by the knowledge. Its time and memory grow
   exponentially, so it refuses more than 15 variables by default.
+  `learning.DirectLinearNonGaussianStructureLearner` runs DirectLiNGAM (Shimizu et al.,
+  2011) on continuous columns: under linear relations with non-Gaussian noise and no
+  hidden common cause it identifies the graph itself, not only its equivalence class.
+  It refuses columns of at most ten distinct values, and takes tiers only, as knowledge
+  about which directed paths may exist.
   `learning.ChangingDistributionStructureLearner` runs phases 1 and 2 of CD-NOD (Huang
   et al., 2020) on rows from several domains or regimes, with the regime as a context
   column whose edges point away from it, so an edge from the context marks a mechanism
