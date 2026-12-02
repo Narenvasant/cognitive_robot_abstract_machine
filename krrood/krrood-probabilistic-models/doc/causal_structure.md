@@ -90,6 +90,11 @@ supplies or checks that set. Estimation stays in the circuit; nothing in
   (Silander and Myllymäki, 2006) on continuous columns, restricted by the knowledge,
   and returns its equivalence class oriented by the knowledge. Its time and memory grow
   exponentially, so it refuses more than 15 variables by default.
+  `learning.ChangingDistributionStructureLearner` runs phases 1 and 2 of CD-NOD (Huang
+  et al., 2020) on rows from several domains or regimes, with the regime as a context
+  column whose edges point away from it, so an edge from the context marks a mechanism
+  that changes. It assumes any hidden common cause is a function of the context;
+  causal-learn does not implement phase 3, orientation by independent changes.
   `learning.FastCausalInferenceStructureLearner` allows hidden confounders, see
   {ref}`section:hidden-confounders`.
   `learning.RelationalCausalStructureLearner` does the same with any learner on a

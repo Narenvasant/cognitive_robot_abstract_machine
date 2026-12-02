@@ -15,6 +15,9 @@ from krrood.probabilistic_models.causal_structure.hidden_variable_graph import (
 
 from krrood.probabilistic_models.seed_sequence import ComparableSeedSequence
 
+from experiments.causal_structure_learning.exceptions import (
+    RegimesNeedDiscreteMechanisms,
+)
 from experiments.causal_structure_learning.datasets import (
     Dataset,
     DatasetGenerator,
@@ -25,6 +28,7 @@ from experiments.causal_structure_learning.structural_causal_models import (
     LinearMechanism,
     NoiseDistribution,
     NoisyOrMechanism,
+    RegimeMechanism,
     StructuralCausalModel,
 )
 
@@ -173,3 +177,59 @@ def test_two_nodes_tie_in_their_coefficient_of_determination():
     dataset.all_rows = dataset.all_rows[["A", "B"]]
 
     assert dataset.coefficient_of_determination_sortability() == 0.5
+
+
+# %% several regimes
+
+
+def regime_dataset() -> Dataset:
+    """
+    :return: A categorical dataset of 8 nodes drawn from three regimes.
+    """
+    return DatasetGenerator().dataset(
+        specification=DatasetSpecification(
+            mechanism=Mechanism.CATEGORICAL,
+            node_count=8,
+            hidden_count=0,
+            sample_count=600,
+            seed_sequence=ComparableSeedSequence(entropy=(3,)),
+            regime_count=3,
+        )
+    )
+
+
+def test_the_regime_is_a_column_whose_children_change_their_mechanism():
+    dataset = regime_dataset()
+    regime = DatasetSpecification.context_name
+    children = [
+        child for parent, child in dataset.model.graph.directed if parent == regime
+    ]
+
+    assert (
+        sorted(dataset.rows[regime].unique().tolist()),
+        1 <= len(children) <= 2,
+        all(
+            isinstance(dataset.model.mechanisms[child], RegimeMechanism)
+            for child in children
+        ),
+    ) == ([0, 1, 2], True, True)
+
+
+def test_pooled_rows_hide_the_regime():
+    dataset = regime_dataset().hiding_context()
+
+    assert DatasetSpecification.context_name not in dataset.rows.columns
+
+
+def test_a_continuous_mechanism_has_no_regimes():
+    with pytest.raises(RegimesNeedDiscreteMechanisms):
+        DatasetGenerator().dataset(
+            specification=DatasetSpecification(
+                mechanism=Mechanism.LINEAR_GAUSSIAN,
+                node_count=5,
+                hidden_count=0,
+                sample_count=100,
+                seed_sequence=ComparableSeedSequence(entropy=(0,)),
+                regime_count=2,
+            )
+        )

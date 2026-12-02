@@ -8,17 +8,17 @@ from __future__ import annotations
 
 import numpy as np
 
-from krrood.probabilistic_models.causal_structure.ancestral_graph import AncestralGraph
 from krrood.probabilistic_models.causal_structure.domain_causal_knowledge import (
     DomainCausalKnowledge,
 )
-from krrood.probabilistic_models.causal_structure.graph import CausalGraph, GraphEdge
+from krrood.probabilistic_models.causal_structure.graph import GraphEdge
 from krrood.probabilistic_models.causal_structure.hidden_variable_graph import (
     DirectedGraphWithHiddenNodes,
 )
 from krrood.probabilistic_models.causal_structure.identification import AdjustmentSet
 
-from experiments.causal_structure_learning.truth import GraphTruth
+from experiments.causal_structure_learning.datasets import DatasetSpecification
+from experiments.causal_structure_learning.truth import GraphTruth, IdentifiedClass
 
 from .models import noisy_or_fork
 
@@ -60,24 +60,42 @@ def test_tiers_orient_the_chain_and_what_they_imply():
     }
 
 
-def test_a_causal_graph_has_no_true_graph_with_hidden_nodes():
+def test_the_context_orients_its_edges_in_the_true_class():
+    truth = GraphTruth(
+        graph=DirectedGraphWithHiddenNodes(
+            directed=[(DatasetSpecification.context_name, "A"), ("A", "B")]
+        )
+    )
+
+    graph = truth.graph_in_class(
+        identified=IdentifiedClass.EQUIVALENCE_CLASS_WITH_CONTEXT,
+        knowledge=DomainCausalKnowledge(),
+    )
+
+    assert [
+        (edge.is_directed, edge.parent.name, edge.child.name)
+        for edge in sorted(graph.edges(), key=lambda edge: edge.child.name)
+    ] == [(True, DatasetSpecification.context_name, "A"), (True, "A", "B")]
+
+
+def test_an_equivalence_class_has_no_true_graph_with_hidden_nodes():
     truth = GraphTruth(graph=noisy_or_fork(hidden=["Z"]).graph)
 
     assert (
-        truth.graph_in_class_of(
-            learned=CausalGraph.from_edges(nodes=truth.observed_nodes, edges=[]),
+        truth.graph_in_class(
+            identified=IdentifiedClass.EQUIVALENCE_CLASS,
             knowledge=DomainCausalKnowledge(),
         )
         is None
     )
 
 
-def test_an_ancestral_graph_is_compared_with_the_partial_ancestral_graph():
+def test_the_partial_ancestral_graph_is_the_true_graph_of_its_class():
     graph = noisy_or_fork(hidden=["Z"]).graph
     truth = GraphTruth(graph=graph)
 
-    target = truth.graph_in_class_of(
-        learned=AncestralGraph.from_edges(nodes=truth.observed_nodes, edges=[]),
+    target = truth.graph_in_class(
+        identified=IdentifiedClass.PARTIAL_ANCESTRAL_GRAPH,
         knowledge=DomainCausalKnowledge(),
     )
 

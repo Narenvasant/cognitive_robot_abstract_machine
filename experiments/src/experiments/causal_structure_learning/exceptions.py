@@ -49,6 +49,28 @@ class NoGraphWithEnoughHiddenCauses(DataclassException, ValueError):
         return "Hide fewer nodes, or draw denser or larger graphs."
 
 
+@dataclass(kw_only=True)
+class RegimesNeedDiscreteMechanisms(DataclassException, ValueError):
+    """
+    Raised when a dataset of several regimes is asked for with a continuous mechanism,
+    whose regimes the benchmark does not draw.
+    """
+
+    mechanism: str
+    """
+    The mechanism asked for.
+    """
+
+    def error_message(self) -> str:
+        return (
+            "Datasets of several regimes are drawn for discrete mechanisms, not "
+            f"{self.mechanism}."
+        )
+
+    def suggest_correction(self) -> str:
+        return "Ask for several regimes with the noisy-or or the categorical mechanism."
+
+
 # %% external learners
 
 

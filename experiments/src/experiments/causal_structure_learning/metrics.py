@@ -53,7 +53,7 @@ from krrood.probabilistic_models.probabilistic_circuit.causal.causal_circuit imp
 from experiments.causal_structure_learning.structural_causal_models import (
     StructuralCausalModel,
 )
-from experiments.causal_structure_learning.truth import GraphTruth
+from experiments.causal_structure_learning.truth import GraphTruth, IdentifiedClass
 from experiments.experiment_definitions import ExperimentResult
 
 # %% the graph against the true graph
@@ -100,18 +100,20 @@ class GraphScores(ExperimentResult):
         learned: EdgeMarkedGraph,
         truth: GraphTruth,
         knowledge: DomainCausalKnowledge,
+        identified: IdentifiedClass,
     ) -> GraphScores:
         """
         :param learned: The learned graph over the observed nodes.
         :param truth: The truth of the dataset it was learned from.
         :param knowledge: What its learner was told in advance.
+        :param identified: What its learner identifies.
         :return: Its scores.
         """
         learned_graph = learned.to_causal_learn_graph()
         maximal = truth.maximal_ancestral_graph.to_causal_learn_graph()
         adjacencies = AdjacencyConfusion(maximal, learned_graph)
         arrowheads = ArrowConfusion(maximal, learned_graph)
-        target = truth.graph_in_class_of(learned=learned, knowledge=knowledge)
+        target = truth.graph_in_class(identified=identified, knowledge=knowledge)
         return cls(
             adjacency_precision=cls.share(
                 hits=adjacencies.get_adj_tp(),

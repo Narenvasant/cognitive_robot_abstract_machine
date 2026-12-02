@@ -31,7 +31,7 @@ from experiments.causal_structure_learning.metrics import (
     IdentificationShares,
     InterventionalEstimator,
 )
-from experiments.causal_structure_learning.truth import GraphTruth
+from experiments.causal_structure_learning.truth import GraphTruth, IdentifiedClass
 
 from .models import noisy_or_fork
 
@@ -54,6 +54,7 @@ def test_the_true_equivalence_class_scores_perfectly():
         learned=truth.equivalence_class(knowledge=DomainCausalKnowledge()),
         truth=truth,
         knowledge=DomainCausalKnowledge(),
+        identified=IdentifiedClass.EQUIVALENCE_CLASS,
     )
 
     assert scores == GraphScores(
@@ -76,6 +77,7 @@ def test_one_reversed_edge_counts_once():
         ),
         truth=truth,
         knowledge=DomainCausalKnowledge(),
+        identified=IdentifiedClass.EQUIVALENCE_CLASS,
     )
 
     assert scores.structural_hamming_distance == 1
@@ -88,6 +90,7 @@ def test_a_graph_without_edges_has_no_adjacency_precision():
         learned=CausalGraph.from_edges(nodes=truth.observed_nodes, edges=[]),
         truth=truth,
         knowledge=DomainCausalKnowledge(),
+        identified=IdentifiedClass.EQUIVALENCE_CLASS,
     )
 
     assert (scores.adjacency_precision, scores.adjacency_recall) == (None, 0.0)

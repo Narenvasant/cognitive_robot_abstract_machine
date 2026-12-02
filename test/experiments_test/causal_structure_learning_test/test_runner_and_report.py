@@ -70,6 +70,7 @@ def row_of(learner: BenchmarkLearner, adjacency_recall: float) -> StructureRun:
         node_count=6,
         hidden_count=0,
         expected_parent_count=1.5,
+        regime_count=1,
         network=None,
         sample_count=500,
         seed_sequence=ComparableSeedSequence(entropy=(0,)),

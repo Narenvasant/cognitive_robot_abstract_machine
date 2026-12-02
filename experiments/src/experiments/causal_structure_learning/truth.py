@@ -5,7 +5,8 @@ learn, and whether a set of observed nodes adjusts for an effect in the true gra
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from enum import StrEnum
 from functools import cached_property
 
 from causallearn.utils.DAG2CPDAG import dag2cpdag
@@ -13,6 +14,7 @@ from causallearn.utils.DAG2CPDAG import dag2cpdag
 from krrood.probabilistic_models.causal_structure.ancestral_graph import AncestralGraph
 from krrood.probabilistic_models.causal_structure.domain_causal_knowledge import (
     DomainCausalKnowledge,
+    KnownEdge,
 )
 from krrood.probabilistic_models.causal_structure.graph import (
     CausalGraph,
@@ -32,6 +34,33 @@ from krrood.probabilistic_models.causal_structure.identification import (
 from krrood.probabilistic_models.causal_structure.learning import (
     DiscretizedTableStructureLearner,
 )
+
+from experiments.causal_structure_learning.datasets import DatasetSpecification
+
+# %% what a learner identifies
+
+
+class IdentifiedClass(StrEnum):
+    """
+    What a learner's graph identifies of the true graph under its assumptions.
+    """
+
+    EQUIVALENCE_CLASS = "equivalence class"
+    """
+    The Markov equivalence class, oriented by the knowledge.
+    """
+
+    EQUIVALENCE_CLASS_WITH_CONTEXT = "equivalence class with its context"
+    """
+    The Markov equivalence class, oriented by the knowledge and with every edge at the
+    context column pointing away from it.
+    """
+
+    PARTIAL_ANCESTRAL_GRAPH = "partial ancestral graph"
+    """
+    The partial ancestral graph, defined without tiers only.
+    """
+
 
 # %% the truth of a dataset
 
@@ -89,24 +118,37 @@ class GraphTruth:
             ),
         )
 
-    def graph_in_class_of(
-        self, *, learned: EdgeMarkedGraph, knowledge: DomainCausalKnowledge
+    def graph_in_class(
+        self, *, identified: IdentifiedClass, knowledge: DomainCausalKnowledge
     ) -> EdgeMarkedGraph | None:
         """
-        :param learned: A learned graph.
-        :param knowledge: What its learner was told in advance.
-        :return: The true graph in the learned graph's class: the maximally oriented
-            graph for a causal graph, the partial ancestral graph for an ancestral graph
-            learned without tiers; ``None`` where the class has no true graph, such as a
-            causal graph's with hidden nodes.
+        :param identified: What the learner identifies.
+        :param knowledge: What the learner was told in advance.
+        :return: The true graph in that class; ``None`` where the class has no true
+            graph, such as an equivalence class's with hidden nodes.
         """
-        if isinstance(learned, AncestralGraph):
+        if identified is IdentifiedClass.PARTIAL_ANCESTRAL_GRAPH:
             if any(knowledge.tiers):
                 return None
             return self.graph.partial_ancestral_graph()
         if self.graph.hidden:
             return None
-        return self.equivalence_class(knowledge=knowledge)
+        if identified is IdentifiedClass.EQUIVALENCE_CLASS:
+            return self.equivalence_class(knowledge=knowledge)
+        context = DatasetSpecification.context_name
+        return self.equivalence_class(
+            knowledge=replace(
+                knowledge,
+                forbidden_edges=[
+                    *knowledge.forbidden_edges,
+                    *(
+                        KnownEdge(parent=node.name, child=context)
+                        for node in self.observed_nodes
+                        if node.name != context
+                    ),
+                ],
+            )
+        )
 
     def is_valid_adjustment(
         self, *, cause: GraphNode, effect: GraphNode, adjustment: AdjustmentSet

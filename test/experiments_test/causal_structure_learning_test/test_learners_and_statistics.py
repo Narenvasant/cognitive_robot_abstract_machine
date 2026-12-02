@@ -13,6 +13,7 @@ from experiments.causal_structure_learning.datasets import (
     DatasetSpecification,
     Mechanism,
 )
+from experiments.causal_structure_learning.truth import IdentifiedClass
 from experiments.causal_structure_learning.learners import (
     BenchmarkLearner,
     KnowledgeCondition,
@@ -104,6 +105,36 @@ def test_exact_searchs_assumptions_hold_only_for_linear_gaussian_columns():
             specification=specification
         )
     } == {Mechanism.LINEAR_GAUSSIAN}
+
+
+def test_changing_distribution_runs_and_holds_only_with_regimes():
+    pooled, regimes = (
+        DatasetSpecification(
+            mechanism=Mechanism.NOISY_OR,
+            node_count=6,
+            hidden_count=0,
+            sample_count=1000,
+            seed_sequence=ComparableSeedSequence(entropy=(0,)),
+            regime_count=regime_count,
+        )
+        for regime_count in (1, 3)
+    )
+    learner = BenchmarkLearner.CHANGING_DISTRIBUTION_G_SQUARED
+
+    assert (
+        learner.supports(specification=pooled),
+        learner.assumptions_hold(specification=regimes),
+        BenchmarkLearner.PETER_CLARK_G_SQUARED.assumptions_hold(specification=regimes),
+    ) == (False, True, False)
+
+
+def test_changing_distribution_is_scored_against_the_class_with_its_context():
+    learner = BenchmarkLearner.CHANGING_DISTRIBUTION_G_SQUARED
+
+    assert (learner.identified_class, learner.conditions()) == (
+        IdentifiedClass.EQUIVALENCE_CLASS_WITH_CONTEXT,
+        list(KnowledgeCondition),
+    )
 
 
 # %% paired tests
