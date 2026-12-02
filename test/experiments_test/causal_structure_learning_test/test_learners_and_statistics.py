@@ -85,6 +85,27 @@ def test_fast_causal_inference_runs_only_without_tiers():
     ]
 
 
+def test_exact_searchs_assumptions_hold_only_for_linear_gaussian_columns():
+    specifications = [
+        DatasetSpecification(
+            mechanism=mechanism,
+            node_count=6,
+            hidden_count=0,
+            sample_count=1000,
+            seed_sequence=ComparableSeedSequence(entropy=(0,)),
+        )
+        for mechanism in Mechanism
+    ]
+
+    assert {
+        specification.mechanism
+        for specification in specifications
+        if BenchmarkLearner.EXACT_SEARCH_INFORMATION_CRITERION.assumptions_hold(
+            specification=specification
+        )
+    } == {Mechanism.LINEAR_GAUSSIAN}
+
+
 # %% paired tests
 
 

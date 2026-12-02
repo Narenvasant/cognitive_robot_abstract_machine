@@ -306,6 +306,56 @@ class UnsupportedKnowledgeUnderLatentConfounding(ProbabilisticModelException):
         return self.kind.correction_under_latent_confounding
 
 
+@dataclass(kw_only=True)
+class TooManyVariablesToSearchExactly(ProbabilisticModelException):
+    """
+    Raised when an exact search is asked for over more variables than it is allowed,
+    since its time and memory grow exponentially with them.
+    """
+
+    variable_count: int
+    """
+    How many variables were given.
+    """
+
+    maximum_variable_count: int
+    """
+    The most variables the search is allowed.
+    """
+
+    def error_message(self) -> str:
+        return (
+            f"An exact search over {self.variable_count} variables is not attempted; "
+            f"at most {self.maximum_variable_count} are allowed."
+        )
+
+    def suggest_correction(self) -> str:
+        return (
+            "Learn from fewer variables, raise the learner's maximum variable count, or "
+            "use a greedy search."
+        )
+
+
+@dataclass(kw_only=True)
+class RequiredEdgesFormACycle(ProbabilisticModelException):
+    """
+    Raised when the required edges of the domain causal knowledge form a directed cycle,
+    which no acyclic graph contains.
+    """
+
+    edges: list[tuple[str, str]]
+    """
+    The required edges, each as its parent's and child's names.
+    """
+
+    def error_message(self) -> str:
+        listed = ", ".join(f"{parent} → {child}" for parent, child in self.edges)
+        return f"The required edges {listed} form a directed cycle."
+
+    def suggest_correction(self) -> str:
+        return "Remove the required edge that closes the cycle."
+
+
 # %% adjustment sets
 
 
