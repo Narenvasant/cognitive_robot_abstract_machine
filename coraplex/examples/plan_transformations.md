@@ -85,10 +85,10 @@ def show(node, depth=0):
 ```python
 from cramph.composites import Sequence
 from coraplex.robot_plans.actions.core.pick_up import ReachAction
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 
-milk = world.get_semantic_annotations_by_type(Milk)[0]
+milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 grasp = milk.grasp_candidates()[0]
 
 reach = expand(Sequence(nodes=[ReachAction(grasp_candidate=grasp, arm=pr2.right_arm)]))

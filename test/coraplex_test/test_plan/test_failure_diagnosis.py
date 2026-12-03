@@ -68,7 +68,7 @@ from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.robot_parts import EndEffector
 from semantic_digital_twin.robots.tracy import Tracy, TracyJoint
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import ScrewAxisConnection
 from semantic_digital_twin.world_description.degree_of_freedom import PositionLimitSide
@@ -255,7 +255,7 @@ def test_a_stalled_reach_is_blamed_on_the_navigation_that_placed_the_base(
     confirms it.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     navigate = NavigateAction(
         planar_goal_pose=Pose2Dimensional.from_xy_yaw(
             x=1.5, y=2.4, yaw=math.pi, reference_frame=world.root
@@ -436,7 +436,7 @@ def test_a_step_failing_on_its_own_inside_a_handled_pick_up_is_its_own_origin(
     failure started, and no other node is blamed.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     failing_grasp = GraspFailingItsFirstRuns(failing_runs=2)
     plan = Sequence(
         nodes=[
@@ -575,7 +575,7 @@ def test_a_pick_up_out_of_candidates_is_blamed_on_the_navigation_they_share(
     navigation that all candidates started from.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     navigate = NavigateAction(
         planar_goal_pose=Pose2Dimensional.from_xy_yaw(
             x=1.5, y=2.4, yaw=math.pi, reference_frame=world.root
@@ -611,7 +611,7 @@ def test_a_place_depends_on_the_pick_up_that_attached_its_object(
     gripper to the place that releases it, through where the milk is attached.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     pick_up = PickUpAction(
         grasp_candidate=milk.grasp_candidates()[0], arm=robot.right_arm
     )

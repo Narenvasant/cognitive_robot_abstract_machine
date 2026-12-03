@@ -57,7 +57,7 @@ from krrood.class_diagrams.utils import get_type_hints_of_object
 from krrood.code_generation.naming import to_snake_case
 from krrood.patterns.mixin import ParameterMixin
 from krrood_spatial_math.spatial_types import Pose3Dimensional
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 
 def parameter_mixins(designator_type: type) -> set[type]:
@@ -196,7 +196,7 @@ def test_pick_up_action_takes_its_grasp_and_arm(pr2_apartment_context):
     A pick-up records the grasp and the arm it was given as its designator parameters.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     grasp = milk.grasp_candidates()[0]
     arm = robot.left_arm
 

@@ -20,7 +20,7 @@ from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.robot_part_mixins import HasTwoFingers
 from semantic_digital_twin.robots.robot_parts import Camera, EndEffector
 from semantic_digital_twin.robots.tracy import Tracy
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -89,7 +89,7 @@ def pr2_gripper(pr2_world_copy) -> EndEffector:
 
 
 @pytest.fixture
-def graspable_box(pr2_world_copy) -> Milk:
+def graspable_box(pr2_world_copy) -> MilkCarton:
     """
     A box-shaped milk carton within the PR2's reach, offering the default ring of
     grasps.
@@ -98,7 +98,7 @@ def graspable_box(pr2_world_copy) -> Milk:
         name=PrefixedName("graspable_box"),
         collision=ShapeCollection([Box(scale=Scale(0.1, 0.1, 0.2))]),
     )
-    annotation = Milk(root=body)
+    annotation = MilkCarton(root=body)
     with pr2_world_copy.modify_world():
         pr2_world_copy.add_connection(
             FixedConnection(

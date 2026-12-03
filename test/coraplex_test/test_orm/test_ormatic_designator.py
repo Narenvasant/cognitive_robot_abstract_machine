@@ -23,7 +23,7 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from ...plan_running import context_of, simulated_executor, statechart_of
 from cramph.context import ContextExtension
 
@@ -113,7 +113,7 @@ def complex_plan(pr2_apartment_context):
     the transport described by queries grounds its steps to.
     """
     world, robot_view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = TransportAction(
         pick_up=MoveAndPickUpAction.from_standing_position(
@@ -163,7 +163,7 @@ def test_a_plan_whose_transport_still_holds_queries_cannot_be_stored(
     """
     world, robot_view, extensions = pr2_apartment_context
     transport = TransportAction.from_graspable_by_closest_grasps(
-        graspable=world.get_semantic_annotations_by_type(Milk)[0],
+        graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
         goal_pose=Pose3Dimensional.from_xyz_quaternion(
             2.4, 2.8, 1, 0, 0, 0, 1, reference_frame=world.root
         ),

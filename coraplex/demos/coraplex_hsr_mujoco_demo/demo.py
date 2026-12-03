@@ -31,7 +31,7 @@ from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.robots.hsrb import HSRB
 from semantic_digital_twin.robots.robot_parts import AbstractRobot
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -183,7 +183,7 @@ class MilkTransportDemonstration(RobotDemonstration):
         """
         milk = SemanticAnnotationWithRootSpecification(
             name=SceneBody.MILK,
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             root_specification=BodySpecification.mesh(
                 SceneBody.MILK,
                 SceneFile.MILK,
@@ -209,7 +209,7 @@ class MilkTransportDemonstration(RobotDemonstration):
         """
         world = context.world
         hsrb = context.require_extension(extension_type=RobotAccess).robot
-        [milk] = world.get_semantic_annotations_by_type(Milk)
+        [milk] = world.get_semantic_annotations_by_type(MilkCarton)
         [arm] = hsrb.all_arms
         taking_pose = self._standing_pose_facing(
             milk_pose=self._milk_pose_on(
@@ -251,7 +251,7 @@ class MilkTransportDemonstration(RobotDemonstration):
             noslip_iterations=self.no_slip_iterations,
         )
 
-    def _milk_pose_on(self, *, surface: Body, milk: Milk) -> Pose3Dimensional:
+    def _milk_pose_on(self, *, surface: Body, milk: MilkCarton) -> Pose3Dimensional:
         """
         :param surface: The counter or the table.
         :param milk: The milk.
@@ -292,7 +292,7 @@ class MilkTransportDemonstration(RobotDemonstration):
         )
 
     def _grasp_from(
-        self, *, standing_pose: Pose2Dimensional, milk: Milk
+        self, *, standing_pose: Pose2Dimensional, milk: MilkCarton
     ) -> GraspCandidate:
         """
         :param standing_pose: Where the robot stands to take the milk.

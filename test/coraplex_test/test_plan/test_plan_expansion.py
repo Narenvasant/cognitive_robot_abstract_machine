@@ -34,7 +34,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
 from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -262,7 +262,7 @@ def test_a_reach_runs_to_its_target(pr2_apartment_context, rclpy_node) -> None:
     )
     reach = ReachAction(
         grasp_candidate=GraspCandidate.from_body_origin(
-            graspable=world.get_semantic_annotations_by_type(Milk)[0]
+            graspable=world.get_semantic_annotations_by_type(MilkCarton)[0]
         ),
         arm=view.right_arm,
     )
@@ -283,7 +283,7 @@ def test_a_pick_up_moves_the_object_to_the_gripper_between_closing_and_lifting(
 
     root = expand(
         PickUpAction(
-            grasp_candidate=world.get_semantic_annotations_by_type(Milk)[
+            grasp_candidate=world.get_semantic_annotations_by_type(MilkCarton)[
                 0
             ].grasp_candidates()[0],
             arm=view.right_arm,
@@ -319,7 +319,7 @@ def test_a_transport_runs_with_its_underspecified_steps(
             MoveTorsoAction(torso_state=TorsoState.HIGH),
             ParkArmsAction(arms=view.all_arms),
             TransportAction.from_graspable_by_closest_grasps(
-                graspable=world.get_semantic_annotations_by_type(Milk)[0],
+                graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
                 goal_pose=Pose3Dimensional.from_xyz_rpy(
                     2.37, 2.5, 1.05, reference_frame=world.root
                 ),
@@ -344,7 +344,7 @@ def test_perceiving_runs_between_the_motions_around_it(pr2_apartment_context) ->
     """
     world, view, extensions = pr2_apartment_context
     query = PerceptionQuery(
-        semantic_annotation=Milk,
+        semantic_annotation=MilkCarton,
         region=VolumetricBoundingBox(
             origin=HomogeneousTransformationMatrix3Dimensional(
                 reference_frame=world.root
@@ -384,7 +384,9 @@ def test_a_detect_action_expands_into_a_perception_task(pr2_apartment_context) -
     world, view, extensions = pr2_apartment_context
 
     root = expand(
-        DetectAction(technique=DetectionTechnique.TYPES, object_sem_annotation=Milk),
+        DetectAction(
+            technique=DetectionTechnique.TYPES, object_sem_annotation=MilkCarton
+        ),
         extensions,
     )
 
@@ -411,7 +413,7 @@ def detect_actions_of(
     ]
 
 
-def reach_action(milk: Milk, view) -> ReachAction:
+def reach_action(milk: MilkCarton, view) -> ReachAction:
     """
     :param milk: The object the reach is aimed at.
     :param view: The robot reaching for it.
@@ -429,7 +431,7 @@ def test_a_reach_does_not_perceive_by_default(pr2_apartment_context) -> None:
     the caller did not ask for.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = reach_action(milk, view)
 
@@ -450,7 +452,7 @@ def test_pick_up_motions_follow_the_object_moved_after_expansion(
     Keeping the motion targets in the object's own frame is what lets them follow it.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     milk_body = milk.root
 
     plan = PickUpAction(grasp_candidate=milk.grasp_candidates()[0], arm=view.right_arm)

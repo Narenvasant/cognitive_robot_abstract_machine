@@ -14,7 +14,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bread,
     Door,
     Handle,
-    Milk,
+    MilkCarton,
 )
 from semantic_digital_twin.world_description.contact import ContactParameters
 from semantic_digital_twin.world_description.exceptions import ShapesEncloseNoVolume
@@ -124,7 +124,7 @@ def test_a_box_of_uniform_density_weighs_its_volume_times_the_density():
 
 def test_shapes_filled_with_an_annotations_material_weigh_its_density_times_their_volume():
     body = _box_body("carton", BODY_SCALE)
-    milk = Milk(root=body)
+    milk = MilkCarton(root=body)
 
     inertial = milk.inertial_when_filling(shapes=body.collision)
 
@@ -135,7 +135,7 @@ def test_shapes_filled_with_an_annotations_material_weigh_its_density_times_thei
 
 def test_the_mass_of_filled_shapes_is_that_of_their_inertial():
     body = _box_body("carton", BODY_SCALE)
-    milk = Milk(root=body)
+    milk = MilkCarton(root=body)
 
     assert milk.mass_when_filling(shapes=body.collision) == pytest.approx(
         milk.inertial_when_filling(shapes=body.collision).mass
@@ -153,7 +153,9 @@ def test_shapes_filled_with_a_material_of_unknown_density_have_no_inertial():
     body = _box_body("carton", BODY_SCALE)
 
     assert (
-        Milk(root=body, mass_density=None).inertial_when_filling(shapes=body.collision)
+        MilkCarton(root=body, mass_density=None).inertial_when_filling(
+            shapes=body.collision
+        )
         is None
     )
 
@@ -171,7 +173,7 @@ def _annotated_in_world(body: Body, *annotations) -> None:
 
 def test_an_annotation_weighs_its_body_without_an_inertial_by_its_material():
     body = _box_body("carton", BODY_SCALE)
-    milk = Milk(root=body)
+    milk = MilkCarton(root=body)
     _annotated_in_world(body, milk)
 
     assert milk.mass == pytest.approx(
@@ -181,11 +183,11 @@ def test_an_annotation_weighs_its_body_without_an_inertial_by_its_material():
 
 def test_a_body_whose_annotations_state_different_densities_is_refused():
     """
-    Milk and bread rooted at one body state different densities, so its material is
-    unknown.
+    MilkCarton and bread rooted at one body state different densities, so its material
+    is unknown.
     """
     body = _box_body("loaf", BODY_SCALE)
-    _annotated_in_world(body, Milk(root=body), Bread(root=body))
+    _annotated_in_world(body, MilkCarton(root=body), Bread(root=body))
 
     with pytest.raises(ConflictingMassDensities):
         HasRootBody.material_inertial(body=body)

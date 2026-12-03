@@ -30,7 +30,7 @@ from krrood_spatial_math.spatial_types import (
     Pose3Dimensional,
     ScrewAxis,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import (
     Connection6DoF,
@@ -755,7 +755,7 @@ def test_a_simulated_body_without_an_inertial_weighs_what_its_annotations_densit
         )
         world.add_kinematic_structure_entity(carton)
         world.add_connection(FixedConnection(parent=root, child=carton))
-        milk = Milk(root=carton)
+        milk = MilkCarton(root=carton)
         world.add_semantic_annotation(milk)
 
     simulation = MujocoSim(world=world, headless=True)

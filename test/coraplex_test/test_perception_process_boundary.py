@@ -24,7 +24,7 @@ from coraplex.perception import (
     PerceptionQuery,
     RoboKudoPerception,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 from coraplex.testing import StandaloneProcess
 
@@ -104,12 +104,15 @@ def test_detection_crosses_a_process_boundary(
     """
     world, view, extensions = pr2_apartment_context
     query = PerceptionQuery(
-        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+        semantic_annotation=MilkCarton,
+        region=whole_scene_region,
+        robot=view,
+        world=world,
     )
 
     detection = RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
-    assert detection.semantic_annotation is Milk
+    assert detection.semantic_annotation is MilkCarton
     np.testing.assert_allclose(
         detection.pose.position.to_np().flatten()[:3],
         REPORTED_POSITION,
@@ -127,7 +130,10 @@ def test_absent_perception_source_is_reported(
     pytest.importorskip("robokudo_msgs")
     world, view, extensions = pr2_apartment_context
     query = PerceptionQuery(
-        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+        semantic_annotation=MilkCarton,
+        region=whole_scene_region,
+        robot=view,
+        world=world,
     )
 
     with pytest.raises(PerceptionSourceUnavailable):
@@ -146,12 +152,15 @@ def test_untyped_detection_crosses_a_process_boundary(
     world, view, extensions = pr2_apartment_context
     pipeline_process_reporting("")
     query = PerceptionQuery(
-        semantic_annotation=Milk, region=whole_scene_region, robot=view, world=world
+        semantic_annotation=MilkCarton,
+        region=whole_scene_region,
+        robot=view,
+        world=world,
     )
 
     detection = RoboKudoPerception(ros_node=rclpy_node).detect(query=query)
 
-    assert detection.semantic_annotation is Milk
+    assert detection.semantic_annotation is MilkCarton
     np.testing.assert_allclose(
         detection.pose.position.to_np().flatten()[:3],
         REPORTED_POSITION,

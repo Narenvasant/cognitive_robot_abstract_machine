@@ -17,7 +17,7 @@ from semantic_digital_twin.robots.robot_parts import Arm
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import Pose3Dimensional, Vector3Dimensional
 
 from ..plan_running import expand, run_plan, simulated_executor, statechart_of
@@ -44,7 +44,7 @@ def pr2_holding_milk(simple_pr2_context):
     """
     world, robot, extensions = simple_pr2_context
     milk_body = world.get_body_by_name("milk.stl")
-    milk = Milk(root=milk_body)
+    milk = MilkCarton(root=milk_body)
     tool_frame = robot.left_arm.end_effector.tool_frame
     with world.modify_world():
         world.move_branch(milk_body, tool_frame)
@@ -175,7 +175,7 @@ def test_a_place_after_an_underspecified_pick_up_joins_the_statechart(
     built nothing holds the object and no pick-up says how it will be held.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     target = Pose3Dimensional.from_xyz_rpy(1.2, 0.4, 0.9, reference_frame=world.root)
 
     pick_up = a(PickUpAction)(
@@ -204,7 +204,7 @@ def test_place_moves_only_the_arm_it_is_given(pr2_apartment_context):
     alone.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     target = Pose3Dimensional.from_xyz_rpy(1.2, 0.4, 0.9, reference_frame=world.root)
     place = PlaceAction(arm=robot.right_arm, graspable=milk, goal_pose=target)
     expand(Sequence(nodes=[place]), extensions)

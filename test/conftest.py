@@ -94,7 +94,7 @@ from semantic_digital_twin.robots.justin import Justin
 from semantic_digital_twin.robots.mmp_dresden import MMPDresden
 from semantic_digital_twin.robots.unitree_g1 import UnitreeG1
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    Milk,
+    MilkCarton,
     Table,
     Apple,
     Orange,
@@ -738,7 +738,7 @@ def _apartment_world_setup():
 
         apartment_world.add_semantic_annotations(
             [
-                Milk(root=apartment_world.get_body_by_name("milk.stl")),
+                MilkCarton(root=apartment_world.get_body_by_name("milk.stl")),
                 Spoon(root=apartment_world.get_body_by_name("spoon.stl")),
             ]
         )

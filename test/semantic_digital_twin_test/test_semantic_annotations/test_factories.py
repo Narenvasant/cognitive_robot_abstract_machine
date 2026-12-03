@@ -51,7 +51,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     DoorWithType,
     Aperture,
     Table,
-    Milk,
+    MilkCarton,
     Cereal,
     Microwave,
     Hood,
@@ -707,7 +707,7 @@ class TestFactories(unittest.TestCase):
     def test_sample_points_from_surface(self):
         world = World.create_with_root_body("root")
         with world.modify_world():
-            milk = Milk.create_with_new_body_in_world(
+            milk = MilkCarton.create_with_new_body_in_world(
                 name="milk",
                 world=world,
                 scale=Scale(0.03, 0.03, 0.1),
@@ -751,7 +751,7 @@ class TestFactories(unittest.TestCase):
     def test_sample_points_from_surface_with_category_of_interest(self):
         world = World.create_with_root_body("root")
         with world.modify_world():
-            milk = Milk.create_with_new_body_in_world(
+            milk = MilkCarton.create_with_new_body_in_world(
                 name="milk",
                 world=world,
                 scale=Scale(0.03, 0.03, 0.1),
@@ -801,7 +801,7 @@ class TestFactories(unittest.TestCase):
     def test_remove_objects_from_sampling_event(self):
         world = World.create_with_root_body("root")
         with world.modify_world():
-            milk = Milk.create_with_new_body_in_world(
+            milk = MilkCarton.create_with_new_body_in_world(
                 name="milk",
                 world=world,
                 scale=Scale(0.03, 0.03, 0.1),
@@ -841,7 +841,7 @@ class TestFactories(unittest.TestCase):
     def test_sample_points_from_surface_with_object_and_category_of_interest(self):
         world = World.create_with_root_body("root")
         with world.modify_world():
-            milk = Milk.create_with_new_body_in_world(
+            milk = MilkCarton.create_with_new_body_in_world(
                 name="milk",
                 world=world,
                 scale=Scale(0.03, 0.03, 0.1),
@@ -1093,7 +1093,7 @@ class TestFactories(unittest.TestCase):
     def test_characterize_base_body_geometry(self):
         world = self._world_with_root()
         with world.modify_world():
-            milk = Milk.create_with_new_body_in_world(
+            milk = MilkCarton.create_with_new_body_in_world(
                 name="milk", world=world, scale=Scale(0.2, 0.3, 0.4)
             )
         collision = milk.root.collision
@@ -1342,7 +1342,7 @@ def test_add_object_stores_occupants():
         table = Table.create_with_new_body_in_world(
             name="table", world=world, scale=Scale(1.0, 1.0, 0.1)
         )
-        milk = Milk.create_with_new_body_in_world(
+        milk = MilkCarton.create_with_new_body_in_world(
             name="milk", world=world, scale=Scale(0.03, 0.03, 0.1)
         )
         cereal = Cereal.create_with_new_body_in_world(
@@ -1366,7 +1366,7 @@ def test_add_does_not_route_occupants():
         fridge = Fridge.create_with_new_body_in_world(
             name="fridge", world=world, scale=Scale(1, 1, 2.0)
         )
-        milk = Milk.create_with_new_body_in_world(
+        milk = MilkCarton.create_with_new_body_in_world(
             name="milk", world=world, scale=Scale(0.03, 0.03, 0.1)
         )
         with pytest.raises(NoFieldAcceptsEntity):

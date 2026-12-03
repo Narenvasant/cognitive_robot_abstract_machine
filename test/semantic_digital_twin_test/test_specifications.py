@@ -72,7 +72,7 @@ from semantic_digital_twin.robots.robot_parts import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cabinet,
-    Milk,
+    MilkCarton,
     Handle,
     Door,
     Floor,
@@ -219,12 +219,12 @@ def test_child_specification_recursion(empty_world):
 
 
 def test_fixed_annotation_spawns(empty_world):
-    spec = Milk.get_annotation_specification(
+    spec = MilkCarton.get_annotation_specification(
         "milk",
         BodySpecification.box("milk", Scale(0.1, 0.1, 0.2)),
     )
     annotation = spec.spawn(empty_world)
-    assert isinstance(annotation, Milk)
+    assert isinstance(annotation, MilkCarton)
     assert annotation in empty_world.semantic_annotations
     assert isinstance(annotation.root.parent_connection, FixedConnection)
 
@@ -245,9 +245,9 @@ def test_active_annotation_spawns(empty_world):
 
 
 def test_annotation_root_connection_specification_overrides_type(empty_world):
-    # Milk fixes its root connection to fixed by type, but a connection set on the root
+    # MilkCarton fixes its root connection to fixed by type, but a connection set on the root
     # specification wins.
-    spec = Milk.get_annotation_specification(
+    spec = MilkCarton.get_annotation_specification(
         "milk",
         BodySpecification.box(
             "milk",
@@ -266,14 +266,14 @@ def test_screw_axis_connection_specification_requires_screw_axis():
 
 
 def test_nested_annotation_on_non_part_whole_field_raises():
-    # Milk has no part-whole field, so a nested annotation spec cannot be mounted onto it.
+    # MilkCarton has no handle field, so a nested handle spec cannot be mounted onto it.
     # Part bindings are validated at construction.
     """
     A nested part specification for a field that is not a part-whole relationship field
     raises.
     """
     with pytest.raises(UnknownSemanticRelationshipField):
-        Milk.get_annotation_specification(
+        MilkCarton.get_annotation_specification(
             "milk",
             BodySpecification.box("milk", Scale(0.1, 0.1, 0.2)),
             part_specifications={
@@ -1132,13 +1132,13 @@ def test_world_specification_annotation_starting_object():
     world = WorldSpecification(
         world_source=None,
         objects=[
-            Milk.get_annotation_specification(
+            MilkCarton.get_annotation_specification(
                 "milk",
                 BodySpecification.box("milk", Scale(0.1, 0.1, 0.2)),
             )
         ],
     ).create_world()
-    milks = world.get_semantic_annotations_by_type(Milk)
+    milks = world.get_semantic_annotations_by_type(MilkCarton)
     assert len(milks) == 1
 
 
@@ -1631,10 +1631,10 @@ def _assert_same_geometry(
 def test_default_spec_matches_base_body(empty_world):
     scale = Scale(0.2, 0.3, 0.4)
     with empty_world.modify_world():
-        factory = Milk.create_with_new_body_in_world(
+        factory = MilkCarton.create_with_new_body_in_world(
             name="milk", world=empty_world, scale=scale
         )
-    spec_body = Milk.get_default_root_kinematic_structure_entity_specification(
+    spec_body = MilkCarton.get_default_root_kinematic_structure_entity_specification(
         "milk", scale
     ).to_domain_object()
     _assert_same_geometry(spec_body.collision, factory.root.collision)
@@ -1774,22 +1774,24 @@ def test_default_spec_robot_part_raises():
 
 def test_annotation_spec_base_body(empty_world):
     scale = Scale(0.2, 0.3, 0.4)
-    spec = Milk.get_annotation_specification(
+    spec = MilkCarton.get_annotation_specification(
         "milk",
-        Milk.get_default_root_kinematic_structure_entity_specification(scale=scale),
+        MilkCarton.get_default_root_kinematic_structure_entity_specification(
+            scale=scale
+        ),
     )
     assert isinstance(spec, SemanticAnnotationWithRootSpecification)
-    assert spec.semantic_annotation_type is Milk
+    assert spec.semantic_annotation_type is MilkCarton
     assert isinstance(spec.root_specification, BodySpecification)
 
     annotation = spec.spawn(empty_world)
-    assert isinstance(annotation, Milk)
+    assert isinstance(annotation, MilkCarton)
     assert annotation in empty_world.semantic_annotations
     assert isinstance(annotation.root.parent_connection, FixedConnection)
 
     factory_world = _fresh_world()
     with factory_world.modify_world():
-        factory = Milk.create_with_new_body_in_world(
+        factory = MilkCarton.create_with_new_body_in_world(
             name="milk_factory", world=factory_world, scale=scale
         )
     _assert_same_geometry(annotation.root.collision, factory.root.collision)
@@ -2122,9 +2124,9 @@ def test_storage_objects_in_part_specifications_raises():
             ),
             part_specifications={
                 "objects": [
-                    Milk.get_annotation_specification(
+                    MilkCarton.get_annotation_specification(
                         "milk",
-                        Milk.get_default_root_kinematic_structure_entity_specification(
+                        MilkCarton.get_default_root_kinematic_structure_entity_specification(
                             scale=Scale(0.1, 0.1, 0.2)
                         ),
                     )
@@ -2168,9 +2170,9 @@ def test_complex_spawned_world_is_deepcopyable(empty_world):
             )
         },
     ).spawn(empty_world)
-    Milk.get_annotation_specification(
+    MilkCarton.get_annotation_specification(
         "milk",
-        Milk.get_default_root_kinematic_structure_entity_specification(
+        MilkCarton.get_default_root_kinematic_structure_entity_specification(
             scale=Scale(0.1, 0.1, 0.2)
         ),
     ).spawn(empty_world)
@@ -2286,7 +2288,7 @@ def test_factories_have_no_shared_mutable_spatial_defaults():
 @pytest.mark.parametrize(
     "annotation_type, builder_name",
     [
-        (Milk, "get_default_root_kinematic_structure_entity_specification"),
+        (MilkCarton, "get_default_root_kinematic_structure_entity_specification"),
         (Drawer, "get_default_root_kinematic_structure_entity_specification"),
         (Handle, "get_default_root_kinematic_structure_entity_specification"),
         (Aperture, "get_default_root_kinematic_structure_entity_specification"),
@@ -2394,7 +2396,9 @@ def _door_on_hinge(world: World, name: str) -> Door:
         name,
         Door.get_default_root_kinematic_structure_entity_specification(),
         parent_connection_specification=ScrewAxisConnectionSpecification(
-            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(axis=Vector3Dimensional.Z()),
+            screw_axis=ScrewAxisConnection.create_revolute_screw_axis(
+                axis=Vector3Dimensional.Z()
+            ),
             connection_T_child=_hinge_T_door(),
         ),
     ).spawn(world)

@@ -107,7 +107,7 @@ The plan will consist of the following steps:
 
 ```python
 from semantic_digital_twin.robots.pr2 import PR2
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.datastructures.definitions import TorsoState
@@ -129,7 +129,7 @@ milk_body = world.get_body_by_name("milk.stl")
 
 # The pick-up is told what it is grasping, so annotate the parsed mesh as milk.
 with world.modify_world():
-    milk = Milk(root=milk_body)
+    milk = MilkCarton(root=milk_body)
     world.add_semantic_annotation(milk)
 
 plan = Sequence(

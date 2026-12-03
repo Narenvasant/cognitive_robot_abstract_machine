@@ -13,7 +13,7 @@ from types import ModuleType
 import pytest
 
 from semantic_digital_twin.robots.hsrb import HSRB
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 from ..pytest_environment import runs_in_continuous_integration
 
@@ -33,7 +33,8 @@ pytestmark = [
 @pytest.fixture(scope="module")
 def hsr_demo() -> ModuleType:
     """
-    The HSR demo's ``demo`` module, its folder put on the path for the modules it imports.
+    The HSR demo's ``demo`` module, its folder put on the path for the modules it
+    imports.
     """
     folder = (
         Path(__file__).parents[2] / "coraplex" / "demos" / "coraplex_hsr_mujoco_demo"
@@ -57,7 +58,7 @@ def test_the_milk_ends_where_it_is_set_down_on_the_table(hsr_demo):
 
     world = demonstration.run()
 
-    [milk] = world.get_semantic_annotations_by_type(Milk)
+    [milk] = world.get_semantic_annotations_by_type(MilkCarton)
     set_down_at = demonstration._milk_pose_on(
         surface=world.get_body_by_name(hsr_demo.SceneBody.TABLE), milk=milk
     )

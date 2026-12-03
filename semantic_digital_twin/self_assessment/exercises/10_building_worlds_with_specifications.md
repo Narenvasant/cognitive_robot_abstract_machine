@@ -41,7 +41,7 @@ from semantic_digital_twin.specifications.semantic_annotations import (
 from semantic_digital_twin.specifications.robots import RobotSpecification
 from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.robots.pr2 import PR2
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle, Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import Drawer, Handle, MilkCarton
 from krrood_spatial_math.spatial_types import HomogeneousTransformationMatrix3Dimensional, Vector3Dimensional
 from semantic_digital_twin.world import World
 from semantic_digital_twin.world_description.connections import ScrewAxisConnection
@@ -163,7 +163,7 @@ if drawer_with_handle.handle.root.parent_connection.parent is not drawer_with_ha
 
 ## 4. Describe a whole scene and materialize it twice
 Your goal:
-- Build a `WorldSpecification` from `table_urdf` whose `objects` contain a `Milk` annotation
+- Build a `WorldSpecification` from `table_urdf` whose `objects` contain a `MilkCarton` annotation
   specification (root `BodySpecification.box("milk", Scale(0.1, 0.1, 0.2))`) and a plain
   `BodySpecification.box("cup", Scale(0.07, 0.07, 0.1))`
 - Store it in a variable named `scene_specification`
@@ -187,7 +187,7 @@ scene_specification = WorldSpecification.from_urdf(
     objects=[
         SemanticAnnotationWithRootSpecification(
             name="milk",
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             root_specification=BodySpecification.box("milk", Scale(0.1, 0.1, 0.2)),
         ),
         BodySpecification.box("cup", Scale(0.07, 0.07, 0.1)),
@@ -200,8 +200,8 @@ second_world = scene_specification.create_world()
 ```{code-cell} ipython3
 :tags: [verify-solution, remove-input]
 if first_world is second_world: raise ExerciseVerificationFailed("Each materialization should yield an independent world.")
-if len(first_world.get_semantic_annotations_by_type(Milk)) != 1: raise ExerciseVerificationFailed("The first world should contain exactly one Milk.")
-if len(second_world.get_semantic_annotations_by_type(Milk)) != 1: raise ExerciseVerificationFailed("The second world should contain exactly one Milk.")
+if len(first_world.get_semantic_annotations_by_type(MilkCarton)) != 1: raise ExerciseVerificationFailed("The first world should contain exactly one MilkCarton.")
+if len(second_world.get_semantic_annotations_by_type(MilkCarton)) != 1: raise ExerciseVerificationFailed("The second world should contain exactly one MilkCarton.")
 if first_world.get_body_by_name("cup") is None: raise ExerciseVerificationFailed("The first world should contain a body named 'cup'.")
 ```
 

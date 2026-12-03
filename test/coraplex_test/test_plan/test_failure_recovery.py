@@ -31,7 +31,7 @@ from cramph.node import FailsOnObservingFalse, StatechartNode, SucceedsOnObservi
 from semantic_digital_twin.datastructures.definitions import GripperState
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.robot_parts import EndEffector
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.world import World
 from ...plan_running import run_plan
@@ -263,12 +263,12 @@ def _closed_gripper(end_effector: EndEffector) -> SetGripperAction:
 
 def _pick_up_of_the_milk(
     world: World, robot: PR2, recovery: RetryFailedNode
-) -> tuple[Sequence, PickUpAction, Milk]:
+) -> tuple[Sequence, PickUpAction, MilkCarton]:
     """
     :return: A plan driving to the counter and picking up the milk with the right arm,
         recovering from a failure with `recovery`, its pick-up, and the milk.
     """
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     pick_up = PickUpAction(
         grasp_candidate=milk.grasp_candidates()[0], arm=robot.right_arm
     )

@@ -57,7 +57,7 @@ from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.robots.stretch import Stretch
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Handle,
-    Milk,
+    MilkCarton,
 )
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.world import World
@@ -390,7 +390,7 @@ def test_underspecified_language(apartment_world_pr2_copy_with_context):
     Test that entire plans can be underspecified.
     """
     world, robot, extensions = apartment_world_pr2_copy_with_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_generator = a(Sequence)(
         nodes=[
             a(NavigateAction)(

@@ -220,7 +220,7 @@ def test_annotation_class_by_label():
     semantic class.
     """
     assert annotation_class_by_label("candy_autodrop_box_cadillacs") == Candy
-    assert annotation_class_by_label("milk_jumbo_pack_voll") == Milk
+    assert annotation_class_by_label("milk_jumbo_pack_voll") == MilkCarton
     assert annotation_class_by_label("bowl_collapsable_yellowgrey") == Bowl
 
     assert annotation_class_by_label("unknown_object") is None

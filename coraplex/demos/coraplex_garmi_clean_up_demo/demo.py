@@ -66,7 +66,7 @@ from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.mixins import IsGraspable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Drawer,
-    Milk,
+    MilkCarton,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
@@ -321,7 +321,7 @@ class GarmiCleanUpDemonstration(RobotDemonstration):
         # The milk is picked up and carried, and a pose can only be written to a
         # connection that has the degrees of freedom to carry it, so it hangs off a 6DoF
         # connection rather than the default fixed one.
-        Milk.get_annotation_specification(
+        MilkCarton.get_annotation_specification(
             SceneBody.MILK.value,
             BodySpecification.mesh(
                 SceneBody.MILK.value,
@@ -359,7 +359,7 @@ class GarmiCleanUpDemonstration(RobotDemonstration):
         drawer_mechanism = drawer.handle.root.get_first_parent_connection_of_type(
             ActiveConnection1DOF
         )
-        [milk] = world.get_semantic_annotations_by_type(Milk)
+        [milk] = world.get_semantic_annotations_by_type(MilkCarton)
         milk_grasp = GraspCandidate(
             graspable=milk,
             grasp_pose=Pose3Dimensional.from_xyz_quaternion(
@@ -581,7 +581,7 @@ class GarmiCleanUpDemonstration(RobotDemonstration):
     def _lay_the_milk_into_the_drawer(
         self,
         *,
-        milk: Milk,
+        milk: MilkCarton,
         milk_grasp: GraspCandidate,
         milk_in_drawer: Pose3Dimensional,
         storage_drawer: KinematicStructureEntity,

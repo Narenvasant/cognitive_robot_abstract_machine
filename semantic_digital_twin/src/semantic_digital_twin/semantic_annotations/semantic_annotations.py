@@ -71,6 +71,9 @@ from semantic_digital_twin.semantic_annotations.part_whole.fruit_parts import (
     HasSeeds,
     HasStem,
 )
+from semantic_digital_twin.semantic_annotations.part_whole.container_parts import (
+    HasMilk,
+)
 from semantic_digital_twin.semantic_annotations.part_whole.egg_parts import (
     HasAlbumen,
     HasShell,
@@ -1287,9 +1290,51 @@ class Cereal(Food, IsPerceivable):
 
 
 @dataclass(eq=False)
-class Milk(Food, IsPerceivable):
+class MilkCarton(Food, IsPerceivable, HasPhysicalThickness, HasMilk):
     """
-    A container of milk.
+    A carton of milk, folded from paperboard.
+    """
+
+    _synonyms = {"milk"}
+
+    mass_density: MassDensity | None = field(
+        default_factory=lambda: MassDensity.milk,
+        kw_only=True,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    The density of a full carton, nearly all of whose mass is the milk inside.
+    """
+
+    material_elasticity: MaterialElasticity | None = field(
+        default_factory=lambda: MaterialElasticity.paperboard,
+        kw_only=True,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    The elasticity of the paperboard the carton is folded from, which a grasp presses.
+    """
+
+    physical_thickness: PhysicalThickness | None = field(
+        default_factory=lambda: PhysicalThickness(
+            value=Quality.closed_range(lower=0.374e-3, upper=0.374e-3)
+        ),
+        kw_only=True,
+        hash=False,
+        metadata=IsQualityRelationship().as_dict(),
+    )
+    """
+    The thickness of a measured three-ply commercial paperboard of 240 g/m²
+    :cite:`marin2023paperboard`.
+    """
+
+
+@dataclass(eq=False, kw_only=True)
+class Milk(HasRootBody):
+    """
+    The milk inside a carton.
     """
 
     mass_density: MassDensity | None = field(
@@ -1299,8 +1344,7 @@ class Milk(Food, IsPerceivable):
         metadata=IsQualityRelationship().as_dict(),
     )
     """
-    The density of the milk, which dominates a full container of it; being liquid, it
-    has no elasticity.
+    The density of milk.
     """
 
 

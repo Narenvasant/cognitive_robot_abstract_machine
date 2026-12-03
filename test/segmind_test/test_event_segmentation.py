@@ -30,7 +30,10 @@ from segmind.detectors.base import (
 from segmind.detectors.coarse_event_detector_nodes import PickUpDetector
 from segmind.event_segmentation import Segmind
 from segmind.exceptions import NoSemanticAnnotationToWatch
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Food, Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import (
+    Food,
+    MilkCarton,
+)
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -89,7 +92,7 @@ def test_a_run_watches_the_bodies_of_every_annotation_of_a_type_it_names(
 ):
     world, milk, _ = milk_annotated_in_the_apartment
 
-    segmentation = Segmind.create_for_semantic_annotation_types(world, [Milk])
+    segmentation = Segmind.create_for_semantic_annotation_types(world, [MilkCarton])
 
     assert segmentation.watched_bodies == milk.bodies
 
@@ -99,7 +102,9 @@ def test_a_body_annotated_by_two_of_the_types_named_is_watched_once(
 ):
     world, milk, _ = milk_annotated_in_the_apartment
 
-    segmentation = Segmind.create_for_semantic_annotation_types(world, [Milk, Food])
+    segmentation = Segmind.create_for_semantic_annotation_types(
+        world, [MilkCarton, Food]
+    )
 
     assert segmentation.watched_bodies == milk.bodies
 
@@ -110,9 +115,9 @@ def test_a_run_cannot_watch_a_type_the_world_holds_no_annotation_of(
     world, _, _ = milk_in_the_apartment
 
     with pytest.raises(NoSemanticAnnotationToWatch) as raised:
-        Segmind.create_for_semantic_annotation_types(world, [Milk])
+        Segmind.create_for_semantic_annotation_types(world, [MilkCarton])
 
-    assert raised.value.semantic_annotation_type is Milk
+    assert raised.value.semantic_annotation_type is MilkCarton
 
 
 def test_a_type_the_world_holds_no_annotation_of_is_reported_like_any_cram_error(
@@ -121,7 +126,7 @@ def test_a_type_the_world_holds_no_annotation_of_is_reported_like_any_cram_error
     world, _, _ = milk_in_the_apartment
 
     with pytest.raises(DataclassException):
-        Segmind.create_for_semantic_annotation_types(world, [Milk])
+        Segmind.create_for_semantic_annotation_types(world, [MilkCarton])
 
 
 def test_a_run_is_given_every_detector_what_it_asks_for_is_read_from(

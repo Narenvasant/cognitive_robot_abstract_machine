@@ -54,7 +54,7 @@ from coraplex.robot_plans.actions.composite.transporting import (
 from coraplex.robot_plans.actions.core.robot_body import MoveTorsoAction
 from coraplex.testing import setup_world
 from semantic_digital_twin.robots.pr2 import PR2, TorsoState
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from cramph.composites import Sequence
@@ -83,7 +83,7 @@ def run(plan):
     return executor
 
 
-milk = world.get_semantic_annotations_by_type(Milk)[0]
+milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 description = TransportAction(
     pick_up=MoveAndPickUpAction.from_standing_position(
         standing_position=Pose2Dimensional.from_xy_yaw(x=1.63, y=1.98, reference_frame=world.root),

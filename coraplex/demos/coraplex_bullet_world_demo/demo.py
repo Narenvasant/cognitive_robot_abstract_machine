@@ -62,7 +62,7 @@ from semantic_digital_twin.semantic_annotations.mixins import (
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
-    Milk,
+    MilkCarton,
     Spoon,
 )
 from krrood_spatial_math.spatial_types import (
@@ -241,7 +241,7 @@ class BulletWorldDemonstration(RobotDemonstration):
 
     milk: PlaceSettingObject = field(
         default_factory=lambda: PlaceSettingObject(
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             mesh=SceneFile.MILK,
             start=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
                 2.37, 2, 1.0345

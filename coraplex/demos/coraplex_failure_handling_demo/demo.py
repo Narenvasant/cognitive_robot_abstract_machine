@@ -44,7 +44,7 @@ from semantic_digital_twin.datastructures.definitions import GripperState, Torso
 from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.robots.pr2 import PR2
 from semantic_digital_twin.robots.robot_parts import EndEffector
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Vector3Dimensional,
@@ -410,10 +410,10 @@ class FailureHandlingDemonstration(RobotDemonstration):
         """
         Put the milk on the counter, free to be pushed.
         """
-        name = Milk.__name__
+        name = MilkCarton.__name__
         SemanticAnnotationWithRootSpecification(
             name=name,
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             root_specification=BodySpecification.mesh(
                 name,
                 SceneFile.MILK,
@@ -444,7 +444,7 @@ class FailureHandlingDemonstration(RobotDemonstration):
         robot = context.require_extension(extension_type=RobotAccess).robot
         arm = robot.right_arm
         end_effector = arm.end_effector
-        milk = world.get_semantic_annotations_by_type(Milk)[0]
+        milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
         self.plan = Sequence(
             nodes=[
                 ParkArmsAction(arms=robot.all_arms),
@@ -523,7 +523,7 @@ def main() -> None:
     demonstration = FailureHandlingDemonstration(used_robot=PR2)
     world = demonstration.run()
     demonstration.print_what_happened()
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     print(f"The milk now hangs below {milk.root.parent_connection.parent.name}.")
 
 

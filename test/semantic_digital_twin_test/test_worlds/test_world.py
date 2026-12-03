@@ -42,7 +42,7 @@ from semantic_digital_twin.robots.minimal_robot import MinimalRobot
 from semantic_digital_twin.robots.pr2 import PR2, PR2Joint
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Handle,
-    Milk,
+    MilkCarton,
     Drawer,
 )
 from krrood_spatial_math.embedded_plane import EmbeddedPlane
@@ -2755,7 +2755,7 @@ def test_copy_for_world():
         id=b1_uuid,
     )
 
-    milk = Milk(root=b1_w1)
+    milk = MilkCarton(root=b1_w1)
     with w1.modify_world():
         w1.add_body(b1_w1)
         w1.add_semantic_annotation(milk)
@@ -3401,8 +3401,8 @@ def test_removing_a_semantic_annotation_keeps_an_equal_one():
     """
     world = World()
     body = Body(name=PrefixedName("milk"))
-    kept = Milk(root=body)
-    removed = Milk(root=body)
+    kept = MilkCarton(root=body)
+    removed = MilkCarton(root=body)
     with world.modify_world():
         world.add_kinematic_structure_entity(body)
         world.add_semantic_annotation(kept)

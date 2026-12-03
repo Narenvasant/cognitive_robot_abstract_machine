@@ -37,7 +37,7 @@ from coraplex.robot_plans.actions.core.placing import PlaceAction
 from coraplex.robot_plans.actions.core.robot_body import MoveTorsoAction
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Handle,
-    Milk,
+    MilkCarton,
 )
 from semantic_digital_twin.robots.robot_parts import AbstractRobot, Arm
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
@@ -86,7 +86,7 @@ def _pick_up_the_milk(
     :return: A pick-up of the milk, standing wherever its trial finds one that works.
     """
     robot = robot_of(extensions)
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     milk_pose = milk.root.global_pose
     return a(MoveAndPickUpAction)(
         navigate=a(NavigateAction)(
@@ -157,7 +157,7 @@ def _transport_of_the_milk(
         pick_up=_pick_up_the_milk(world, extensions),
         place=_place_at(
             Pose3Dimensional(reference_frame=world.root),
-            world.get_semantic_annotations_by_type(Milk)[0],
+            world.get_semantic_annotations_by_type(MilkCarton)[0],
             extensions,
         ),
     )
@@ -196,7 +196,7 @@ def test_a_transport_of_a_graspable_stands_around_the_object_then_the_target(
     and close to the target for the place.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     target = Pose3Dimensional.from_xyz_rpy(4.0, 1.5, 0.9, reference_frame=world.root)
 
     transport = TransportAction.from_graspable_by_closest_grasps(
@@ -225,7 +225,7 @@ def pick_and_place_of_the_milk(world: World, arm: Arm) -> PickAndPlaceAction:
     :param arm: The arm that picks the milk up and puts it down.
     :return: A pick-and-place of the milk that tries every grasp it offers.
     """
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     return PickAndPlaceAction(
         pick_up=a(PickUpAction)(
             grasp_candidate=variable(GraspCandidate, domain=milk.grasp_candidates()),
@@ -260,7 +260,7 @@ def test_move_and_pick_up_takes_the_grasp_it_was_given(pr2_apartment_context) ->
     rather than whichever grasp the object happens to list first.
     """
     world, robot, extensions = pr2_apartment_context
-    grasp = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[-1]
+    grasp = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[-1]
     move_and_pick_up = MoveAndPickUpAction.from_standing_position(
         standing_position=Pose2Dimensional(reference_frame=world.root),
         grasp=grasp,
@@ -288,7 +288,9 @@ def test_move_and_pick_up_approaches_with_the_clearances_it_was_given(
     approach_clearance, retreat_distance = 0.07, 0.13
     move_and_pick_up = MoveAndPickUpAction.from_standing_position(
         standing_position=Pose2Dimensional(reference_frame=world.root),
-        grasp=world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[0],
+        grasp=world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[
+            0
+        ],
         arm=robot.left_arm,
         approach_clearance=approach_clearance,
         retreat_distance=retreat_distance,
@@ -477,7 +479,7 @@ def test_grasps_ranked_from_the_robot_are_ranked_from_where_it_stands_when_ranke
     ranking follows the robot once it moved.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     ranking = GraspsByCloseness(
         graspable=milk, standing_position=Pose2Dimensional(reference_frame=robot.root)
     )
@@ -496,7 +498,7 @@ def test_grasps_ranked_without_a_number_are_all_kept(pr2_apartment_context):
     Ranking grasps without a number of grasps keeps every grasp the object offers.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     ranked = GraspsByCloseness(
         graspable=milk,
@@ -513,7 +515,7 @@ def test_a_grasp_approached_straight_from_the_standing_position_is_the_closest(
     pr2_apartment_context,
 ) -> None:
     world, robot, extensions = pr2_apartment_context
-    grasps = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()
+    grasps = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()
     standing_position = _standing_in_front_of(grasps[0], world)
 
     assert _closeness(grasps[0], standing_position) == min(
@@ -525,7 +527,7 @@ def test_a_grasp_approached_from_the_far_side_is_farther_than_one_approached_hea
     pr2_apartment_context,
 ) -> None:
     world, robot, extensions = pr2_apartment_context
-    grasp = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[0]
+    grasp = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[0]
     standing_position = _standing_in_front_of(grasp, world)
 
     assert _closeness(_turned_around(grasp), standing_position) > _closeness(
@@ -541,7 +543,7 @@ def test_a_nearer_grasp_is_the_closest_however_it_is_approached(
     decides between grasps at the same distance.
     """
     world, robot, extensions = pr2_apartment_context
-    grasps = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()
+    grasps = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()
     standing_position = _standing_in_front_of(grasps[0], world)
 
     assert _closeness(
@@ -556,7 +558,7 @@ def test_a_grasp_at_the_standing_position_itself_is_as_close_as_can_be(
     A grasp right where the robot stands has no direction it is approached from.
     """
     world, robot, extensions = pr2_apartment_context
-    grasp = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[0]
+    grasp = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[0]
 
     assert _closeness(
         grasp, world.transform(grasp.grasp_pose, world.root)
@@ -569,7 +571,7 @@ def test_a_grasp_higher_up_is_as_close_as_one_below_it(pr2_apartment_context) ->
     higher up, the direction they are approached along decides.
     """
     world, robot, extensions = pr2_apartment_context
-    grasp = world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[0]
+    grasp = world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[0]
     standing_position = _standing_in_front_of(grasp, world)
 
     assert _closeness(_raised(grasp, RAISED_BY), standing_position) < _closeness(
@@ -585,7 +587,7 @@ def test_a_pick_up_of_a_graspable_tries_each_standing_pose_with_its_closest_gras
     closest grasps.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     step = MoveAndPickUpAction.from_graspable_by_closest_grasps(
         graspable=milk, arm=robot.right_arm, context=context_of(extensions)
     )
@@ -611,7 +613,7 @@ def test_a_pick_up_of_a_graspable_tries_as_many_closest_grasps_as_asked_for(
     was asked for.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     step = MoveAndPickUpAction.from_graspable_by_closest_grasps(
         graspable=milk,
         arm=robot.right_arm,
@@ -639,7 +641,7 @@ def test_a_pick_up_of_a_graspable_tries_the_grasps_from_each_standing_pose_close
     A pick-up of a graspable tries the grasps from each standing pose closest first.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     step = MoveAndPickUpAction.from_graspable_by_closest_grasps(
         graspable=milk, arm=robot.right_arm, context=context_of(extensions)
     )
@@ -660,7 +662,7 @@ def test_a_transport_of_a_graspable_picks_it_up_by_the_closest_grasps(
     pr2_apartment_context,
 ) -> None:
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     transport = TransportAction.from_graspable_by_closest_grasps(
         graspable=milk,
         goal_pose=Pose3Dimensional.from_xyz_rpy(
@@ -688,7 +690,7 @@ def test_a_transport_of_a_graspable_tries_as_many_closest_grasps_as_asked_for(
     pr2_apartment_context,
 ) -> None:
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     transport = TransportAction.from_graspable_by_closest_grasps(
         graspable=milk,
         goal_pose=Pose3Dimensional.from_xyz_rpy(
@@ -721,14 +723,14 @@ Where the milk is moved to after a pick-up of it has been built.
 """
 
 
-def _move_the_milk(world: World) -> Milk:
+def _move_the_milk(world: World) -> MilkCarton:
     """
     Move the milk away from where it stood, as a step running before a pick-up of it
     might.
 
     :return: The milk.
     """
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     milk.root.parent_connection.origin = (
         HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             *MOVED_MILK_POSITION, reference_frame=world.root
@@ -758,7 +760,7 @@ def test_a_transport_of_a_graspable_faces_it_where_it_is_when_it_picks_it_up(
     it was when the plan was built.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     transport = TransportAction.from_graspable_by_closest_grasps(
         graspable=milk,
         goal_pose=Pose3Dimensional.from_xyz_rpy(
@@ -788,7 +790,7 @@ def test_a_move_and_pick_up_faces_the_object_where_it_is_when_it_picks_it_up(
     A move-and-pick-up faces and looks at the object where it is when it picks it up.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     move_and_pick_up = MoveAndPickUpAction.from_standing_position(
         standing_position=Pose2Dimensional(reference_frame=world.root),
         grasp=milk.grasp_candidates()[0],
@@ -849,7 +851,7 @@ def _hold_the_milk(world: World, arm: Arm) -> None:
     """
     Put the milk in the gripper of `arm`, as a pick-up does.
     """
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     tool_frame = arm.end_effector.tool_frame
     with world.modify_world():
         world.move_branch_with_fixed_connection(milk.root, tool_frame)
@@ -866,7 +868,7 @@ def test_a_move_and_place_from_a_standing_position_places_with_the_given_arm(
     standing_position = Pose2Dimensional(reference_frame=world.root)
     target = Pose3Dimensional.from_xyz_rpy(4.0, 1.5, 0.9, reference_frame=world.root)
 
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     move_and_place = MoveAndPlaceAction.from_standing_position(
         standing_position=standing_position,
         graspable=milk,
@@ -1031,7 +1033,7 @@ def _placing_the_held_milk(
     _hold_the_milk(world, robot.left_arm)
     return MoveAndPlaceAction.from_standing_position(
         standing_position=_standing_pose(world),
-        graspable=world.get_semantic_annotations_by_type(Milk)[0],
+        graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
         goal_pose=Pose3Dimensional.from_xyz_rpy(
             4.0, 1.5, 0.9, reference_frame=world.root
         ),
@@ -1042,7 +1044,9 @@ def _placing_the_held_milk(
 MOVE_AND_ACT_STEPS = {
     "pick up": lambda world, extensions: MoveAndPickUpAction.from_standing_position(
         standing_position=_standing_pose(world),
-        grasp=world.get_semantic_annotations_by_type(Milk)[0].grasp_candidates()[0],
+        grasp=world.get_semantic_annotations_by_type(MilkCarton)[0].grasp_candidates()[
+            0
+        ],
         arm=robot_of(extensions).left_arm,
     ),
     "place": _placing_the_held_milk,
@@ -1113,7 +1117,7 @@ def test_facing_a_target_given_relative_to_a_body_turns_towards_that_body(
     Facing a target given relative to a body turns the base towards that body.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0].root
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0].root
     plan = Sequence(
         nodes=[
             NavigateAction(planar_goal_pose=_standing_pose(world)),

@@ -21,7 +21,7 @@ from semantic_digital_twin.semantic_annotations.mixins import IsPerceivable
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cup,
     Human,
-    Milk,
+    MilkCarton,
     UnknownObject,
 )
 from krrood_spatial_math.spatial_types import (
@@ -177,7 +177,7 @@ def add_perceivable_object(
                     world=world, parent=world_body, child=body
                 )
             )
-        world.add_semantic_annotations([Milk(root=body, class_label=class_label)])
+        world.add_semantic_annotations([MilkCarton(root=body, class_label=class_label)])
     if not fixed:
         body.parent_connection.origin = world_T_object
     return body
@@ -1059,7 +1059,7 @@ class TestPerceivableObjectsOfTheWorld:
 
         [annotation] = perceivable_objects(world)
         assert annotation.root is body
-        assert type(annotation) is Milk
+        assert type(annotation) is MilkCarton
 
 
 # %% concurrent changes

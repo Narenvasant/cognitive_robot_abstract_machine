@@ -22,7 +22,7 @@ import numpy as np
 import pytest
 
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -244,11 +244,11 @@ def box_and_trays() -> BoxAndTrays:
 @pytest.fixture
 def milk_annotated_in_the_apartment(milk_in_the_apartment):
     """
-    The apartment with its milk annotated as :class:`Milk`, the annotation removed
+    The apartment with its milk annotated as :class:`MilkCarton`, the annotation removed
     afterwards.
     """
     world, milk, box = milk_in_the_apartment
-    annotation = Milk(root=milk)
+    annotation = MilkCarton(root=milk)
     with world.modify_world():
         world.add_semantic_annotation(annotation)
     yield world, annotation, box

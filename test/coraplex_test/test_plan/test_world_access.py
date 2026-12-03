@@ -17,7 +17,7 @@ from giskardpy.motion_statechart.tasks.cartesian_tasks import (
     HoldPose,
 )
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from ...plan_running import run_plan
 
 # %% a pick-up that ran
@@ -30,7 +30,7 @@ def ran_pick_up(pr2_apartment_context):
     milk.
     """
     world, robot, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan = Sequence(
         nodes=[
             ParkArmsAction(arms=robot.all_arms),

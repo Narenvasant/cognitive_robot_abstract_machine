@@ -1,3 +1,7 @@
+"""
+Queries over the semantic annotations of a world and the classes perception names.
+"""
+
 from krrood.inheritance_path_length import (
     nearest_common_ancestor,
     inheritance_path_length,
@@ -9,7 +13,6 @@ import math
 from krrood.entity_query_language.factories import (
     variable_from,
     entity,
-    contains,
     variable,
     an,
 )
@@ -165,7 +168,8 @@ def filter_annotations_by_color(
 
 def annotation_class_by_label(label: str) -> type | None:
     """
-    Finds the class whose name is contained within the given label.
+    Finds the class whose name, or one of its synonyms, is contained within the given
+    label, ignoring case.
 
     It searches through all subclasses of IsPerceivable.
 
@@ -175,18 +179,18 @@ def annotation_class_by_label(label: str) -> type | None:
     """
 
     @symbolic_function
-    def class_name_lowercased(semantic_class: type) -> str:
+    def is_named_in_label(semantic_class: type) -> bool:
         """
-        The class's own name, lowercased, for case-insensitive label matching.
+        Whether the label contains the class's own name or one of its synonyms.
         """
-        return semantic_class.__name__.lower()
+        lowered_label = label.lower()
+        return any(
+            name in lowered_label
+            for name in {semantic_class.__name__.lower(), *semantic_class._synonyms}
+        )
 
     semantic_class = variable_from(recursive_subclasses(IsPerceivable))
-    matching_class = an(
-        entity(semantic_class).where(
-            contains(label.lower(), class_name_lowercased(semantic_class))
-        )
-    )
+    matching_class = an(entity(semantic_class).where(is_named_in_label(semantic_class)))
     return next(matching_class.evaluate(), None)
 
 

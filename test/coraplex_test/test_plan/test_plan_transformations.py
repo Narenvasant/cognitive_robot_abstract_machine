@@ -85,7 +85,7 @@ from semantic_digital_twin.semantic_annotations.mixins import HasRootBody
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Drawer,
     Handle,
-    Milk,
+    MilkCarton,
     Spoon,
 )
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
@@ -271,7 +271,7 @@ class MoveGripperLastInTheReachBody(SequentialInsertion[ReachAction]):
         ]
 
 
-def reach_action(milk: Milk, view) -> ReachAction:
+def reach_action(milk: MilkCarton, view) -> ReachAction:
     """
     :param milk: The object the reach is aimed at.
     :param view: The robot reaching for it.
@@ -622,7 +622,7 @@ def test_the_detection_asks_for_the_object_being_reached_for(pr2_apartment_conte
     something else does not query for the wrong thing.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [DetectBeforeGrasp()]
 
     plan = rewritten(reach_action(milk, view), extensions, plan_transformations)
@@ -637,7 +637,7 @@ def test_the_perception_precedes_the_final_approach(pr2_apartment_context):
     the detection go in front of the reach's last step.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [DetectBeforeGrasp()]
 
     plan = rewritten(reach_action(milk, view), extensions, plan_transformations)
@@ -658,7 +658,7 @@ def test_the_perception_precedes_the_final_approach_a_step_was_put_behind(
     transformation put behind it does not take its place.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [MoveGripperLastInTheReachBody(), DetectBeforeGrasp()]
 
     plan = rewritten(reach_action(milk, view), extensions, plan_transformations)
@@ -680,7 +680,7 @@ def test_the_perception_precedes_the_final_approach_of_a_straight_reach(
     found, also where the Stretch runs the reach's steps beside the hold of its base.
     """
     world, view, extensions = stretch_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [DetectBeforeGrasp()]
 
     plan = rewritten(
@@ -706,7 +706,7 @@ def test_the_perception_precedes_the_final_approach_of_a_straight_reach(
 
 def test_a_reach_not_yet_expanded_has_no_final_approach(pr2_apartment_context):
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     with pytest.raises(ReachHasNoFinalApproach):
         DetectBeforeGrasp().final_approach(plan_node=reach_action(milk, view))
@@ -720,7 +720,7 @@ def test_a_reach_does_not_perceive_without_the_transformation(
     the caller did not ask for.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = rewritten(reach_action(milk, view), extensions)
 
@@ -733,7 +733,7 @@ def test_a_transformation_on_reaches_also_fires_inside_a_pick_up(pr2_apartment_c
     reaches reaches it without the pick-up having to pass anything down.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [DetectBeforeGrasp()]
 
     plan = rewritten(
@@ -812,7 +812,7 @@ def test_the_drawer_is_only_opened_for_an_object_that_lies_in_one(
     """
     world, view, extensions = pr2_apartment_context
     spoon = world.get_semantic_annotations_by_type(Spoon)[0]
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     transformation = OpenDrawerBeforePickUp()
 
     in_a_drawer = pick_up_action(spoon, view.right_arm)
@@ -1029,7 +1029,7 @@ def test_an_object_that_lies_in_no_drawer_is_picked_up_unchanged(pr2_apartment_c
     the plan it describes itself.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [OpenDrawerBeforePickUp()]
     pick_up = pick_up_action(milk, view.right_arm)
 
@@ -1253,7 +1253,7 @@ def test_a_move_and_pick_up_whose_grasps_are_on_several_objects_is_opened_per_ca
     """
     world, view, extensions = pr2_apartment_context
     spoon = world.get_semantic_annotations_by_type(Spoon)[0]
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [OpenDrawerBeforeMoveAndPickUp()]
 
     standing_pose = Pose3Dimensional(reference_frame=world.root)
@@ -1291,7 +1291,7 @@ def test_a_move_and_pick_up_of_an_object_in_no_drawer_is_left_alone(
     one first.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [OpenDrawerBeforeMoveAndPickUp()]
     move_and_pick_up = MoveAndPickUpAction.from_standing_position(
         standing_position=Pose2Dimensional(reference_frame=world.root),
@@ -1308,7 +1308,7 @@ def test_a_move_and_pick_up_of_an_object_in_no_drawer_is_left_alone(
 
 def test_a_transport_of_an_object_in_no_drawer_is_left_alone(pr2_apartment_context):
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan_transformations = [OpenDrawerBeforeMoveAndPickUp()]
     transport = TransportAction.from_graspable_by_closest_grasps(
         graspable=milk,
@@ -1634,7 +1634,7 @@ def shutting_goals_of(plan: StatechartNode) -> list[MoveGripper]:
     ]
 
 
-def grasp_of(milk: Milk) -> GraspCandidate:
+def grasp_of(milk: MilkCarton) -> GraspCandidate:
     """
     :param milk: The object to grasp.
     :return: A grasp at that object's own origin.
@@ -1653,7 +1653,7 @@ def test_a_grasp_closes_to_the_objects_width_where_objects_push_back(
     shutting them.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = rewritten(
         GraspingAction(grasp_candidate=grasp_of(milk), arm=left_or_only_arm(view)),
@@ -1675,7 +1675,7 @@ def test_a_grasp_still_shuts_the_gripper_where_nothing_pushes_back(
     exactly as it was built.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = rewritten(
         GraspingAction(grasp_candidate=grasp_of(milk), arm=left_or_only_arm(view)),
@@ -1694,7 +1694,7 @@ def test_a_gripper_whose_fingers_are_not_modelled_like_the_real_ones_still_shuts
     to an object's width, so its grasp is left shutting the gripper.
     """
     world, view, extensions = stretch_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = rewritten(
         GraspingAction(grasp_candidate=grasp_of(milk), arm=left_or_only_arm(view)),
@@ -1711,7 +1711,7 @@ def test_the_squeeze_is_handed_on_to_the_fingers(pr2_apartment_context):
     The squeeze the adaptation was given is handed on to the fingers.
     """
     world, view, extensions = pr2_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     squeeze = 0.002
 
     plan = rewritten(
@@ -1731,7 +1731,7 @@ def test_the_hsr_hand_is_sent_shut_in_a_physical_simulation(hsr_apartment_contex
     In a physical simulation the HSR's hand is closed with the squeeze of its gripper.
     """
     world, view, extensions = hsr_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     plan = rewritten(
         GraspingAction(grasp_candidate=grasp_of(milk), arm=left_or_only_arm(view)),
@@ -1749,7 +1749,7 @@ def test_the_real_hsr_hand_is_squeezed_as_its_executor_says(hsr_apartment_contex
     The real HSR's hand is closed with the squeeze its executor's adaptation gives.
     """
     world, view, extensions = hsr_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     executors = []
 
     def kept_robot_executor(extensions):
@@ -1783,7 +1783,7 @@ def test_an_object_without_collision_is_still_held_by_shutting_the_gripper(
     with world.modify_world():
         body = Body(name=PrefixedName("shapeless_milk"))
         world.add_connection(FixedConnection(parent=world.root, child=body))
-        shapeless = Milk(root=body)
+        shapeless = MilkCarton(root=body)
         world.add_semantic_annotation(shapeless)
 
     plan = rewritten(

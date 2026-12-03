@@ -175,14 +175,14 @@ from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction, MoveTor
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
 from coraplex.robot_plans.actions.core.pick_up import PickUpAction
 from coraplex.robot_plans.actions.core.placing import PlaceAction
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 import rclpy
 from semantic_digital_twin.adapters.ros.visualization.viz_marker import VizMarkerPublisher
 from cramph.composites import Sequence
 
 arm = pr2.right_arm
-milk = world.get_semantic_annotations_by_type(Milk)[0]
+milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
 run(Sequence(nodes=[ParkArmsAction(arms=pr2.all_arms),
      MoveTorsoAction(torso_state=TorsoState.HIGH),
@@ -223,15 +223,15 @@ from coraplex.robot_plans.actions.core.misc import DetectAction
 from coraplex.robot_plans.actions.core.navigation import LookAtAction, NavigateAction
 from coraplex.robot_plans.actions.core.robot_body import ParkArmsAction
 from cramph.composites import Sequence
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
-milk = world.get_semantic_annotations_by_type(Milk)[0]
+milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
 run(Sequence(nodes=[
     ParkArmsAction(arms=pr2.all_arms),
     NavigateAction(planar_goal_pose=Pose3Dimensional.from_xyz_rpy(1.7, 2, 0, reference_frame=world.root)),
     LookAtAction(look_target=Pose3Dimensional(reference_frame=milk.root)),
-    DetectAction(technique=DetectionTechnique.TYPES, object_sem_annotation=Milk),
+    DetectAction(technique=DetectionTechnique.TYPES, object_sem_annotation=MilkCarton),
 ]))
 ```
 
@@ -245,11 +245,11 @@ don't need to do this if you already have spawned it in a previous example.
 from coraplex.robot_plans import *
 from coraplex.robot_plans.actions.composite.transporting import TransportAction
 from semantic_digital_twin.datastructures.definitions import TorsoState
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from cramph.composites import Sequence
 
 description = TransportAction.from_graspable_by_closest_grasps(
-    graspable=world.get_semantic_annotations_by_type(Milk)[0],
+    graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
     goal_pose=Pose3Dimensional.from_xyz_quaternion(3.0, 2.2, 1.04, 0.0, 0.0, 1.0, 0.0, reference_frame=world.root),
     arm=pr2.left_arm,
     context=context,

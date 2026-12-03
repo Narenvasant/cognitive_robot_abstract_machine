@@ -50,7 +50,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Dishwasher,
     Floor,
     Handle,
-    Milk,
+    MilkCarton,
     Mug,
     Rim,
     ShapeSortingPiece,
@@ -157,7 +157,7 @@ def bowl(tmp_path) -> Bowl:
 
 
 @pytest.fixture
-def milk() -> Milk:
+def milk() -> MilkCarton:
     """
     A box-shaped body, which the default implementation grasps at its origin.
     """
@@ -167,7 +167,7 @@ def milk() -> Milk:
             [Box(origin=HomogeneousTransformationMatrix3Dimensional(), scale=BOX_SCALE)]
         ),
     )
-    annotation = Milk(root=body)
+    annotation = MilkCarton(root=body)
     world = World()
     with world.modify_world():
         world.add_kinematic_structure_entity(body)
@@ -254,7 +254,7 @@ def test_an_annotation_can_offer_its_grasps_its_own_way():
 
 
 @dataclass(eq=False)
-class MilkGraspedLow(Milk):
+class MilkGraspedLow(MilkCarton):
     """
     A carton that may be grasped only at its lower half.
     """
@@ -277,7 +277,7 @@ def test_an_annotation_can_state_where_it_may_be_grasped(milk):
 
 
 @dataclass(eq=False)
-class MilkDrawnUniformly(HasDrawnGraspsByDefault, Milk):
+class MilkDrawnUniformly(HasDrawnGraspsByDefault, MilkCarton):
     """
     A carton that offers grasps drawn uniformly from its statement while no model is
     given.
@@ -998,7 +998,7 @@ def test_a_grasp_in_the_world_frame_follows_where_the_object_stands():
     world = World()
     world_root = Body(name=PrefixedName("map", prefix="grasp_candidates"))
     body = Body(name=PrefixedName("milk", prefix="grasp_candidates"))
-    milk = Milk(root=body)
+    milk = MilkCarton(root=body)
     world_T_milk = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
         1.0, 2.0, 0.5, yaw=0.3
     )
@@ -1033,7 +1033,7 @@ def test_only_annotations_that_can_be_held_offer_grasps():
     The mixin sits below :class:`HasRootBody` rather than above it precisely so that a
     dishwasher cannot be asked where to grasp it.
     """
-    for graspable in (Bowl, Milk, Spoon, Handle, Mug, ShapeSortingPiece):
+    for graspable in (Bowl, MilkCarton, Spoon, Handle, Mug, ShapeSortingPiece):
         assert issubclass(graspable, IsGraspable)
     for fixed in (Dishwasher, Cabinet, Table, Floor):
         assert issubclass(fixed, HasRootBody)
@@ -1133,7 +1133,7 @@ def test_an_object_without_collision_has_no_width_to_measure():
     An object without collision geometry has no width along the closing axis to measure.
     """
     body = Body(name=PrefixedName("shapeless", prefix="grasp_candidates"))
-    annotation = Milk(root=body)
+    annotation = MilkCarton(root=body)
     world = World()
     with world.modify_world():
         world.add_kinematic_structure_entity(body)

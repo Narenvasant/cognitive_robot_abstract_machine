@@ -29,7 +29,7 @@ from semantic_digital_twin.grasping.object_relative_grasp import (
 )
 from semantic_digital_twin.grasping.surface_grasp import SurfaceGrasp
 from semantic_digital_twin.grasping.grasp_strategies import GraspFromAnySide
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from ._statements import allowed_intervals
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
@@ -50,7 +50,7 @@ Width, depth and height of the carton the grasps are placed on.
 
 
 @pytest.fixture
-def carton() -> Milk:
+def carton() -> MilkCarton:
     """
     A box-shaped carton standing on its base, its middle at the origin.
     """
@@ -66,7 +66,7 @@ def carton() -> Milk:
         ],
         reference_frame=body,
     )
-    annotation = Milk(root=body)
+    annotation = MilkCarton(root=body)
     world = World()
     with world.modify_world():
         world.add_kinematic_structure_entity(body)
@@ -74,7 +74,7 @@ def carton() -> Milk:
     return annotation
 
 
-def grasp_frame(carton: Milk, surface_grasp: SurfaceGrasp) -> np.ndarray:
+def grasp_frame(carton: MilkCarton, surface_grasp: SurfaceGrasp) -> np.ndarray:
     """
     :return: The grasp frame of ``surface_grasp`` in the carton's own frame.
     """

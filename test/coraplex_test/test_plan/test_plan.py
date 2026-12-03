@@ -20,7 +20,7 @@ from krrood.parametrization.parameterizer import UnderspecifiedParameters
 from semantic_digital_twin.datastructures.definitions import TorsoState
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
 from semantic_digital_twin.robots.pr2 import PR2Joint
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 from cramph.composites import Sequence, StatementNode
 from ...plan_running import run_plan, with_grounding
@@ -96,7 +96,7 @@ def test_parameterization_of_pick_up(apartment_world_pr2_copy_with_context):
     """
     world, robot_view, extensions = apartment_world_pr2_copy_with_context
 
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
 
     grasp_variable = variable_from(milk.grasp_candidates())
 

@@ -22,7 +22,7 @@ from semantic_digital_twin.adapters.mesh import STLParser
 from semantic_digital_twin.adapters.urdf import URDFParser
 from semantic_digital_twin.robots.robot_parts import Arm
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
-    Milk,
+    MilkCarton,
 )
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
@@ -141,7 +141,7 @@ def setup_world() -> World:
             2.37, 1.8, 1.0487, reference_frame=apartment_world.root
         )
     )
-    milk_view = Milk(root=apartment_world.get_body_by_name("milk.stl"))
+    milk_view = MilkCarton(root=apartment_world.get_body_by_name("milk.stl"))
     with apartment_world.modify_world():
         apartment_world.add_semantic_annotation(milk_view)
 

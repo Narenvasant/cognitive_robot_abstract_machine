@@ -57,7 +57,7 @@ from semantic_digital_twin.datastructures.robots.gripper_configuration import (
 )
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
 from semantic_digital_twin.robots.hsrb import HSRB
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from semantic_digital_twin.specifications.connections import (
     Connection6DoFSpecification,
 )
@@ -120,7 +120,7 @@ def grasp_of_a_carton() -> tuple[GraspingAction, list]:
     hsrb = RobotSpecification(HSRB).spawn(world)
     milk = SemanticAnnotationWithRootSpecification(
         name="milk",
-        semantic_annotation_type=Milk,
+        semantic_annotation_type=MilkCarton,
         root_specification=BodySpecification.box(
             "milk",
             Scale(0.07, 0.07, 0.2),
@@ -445,7 +445,12 @@ def test_a_cause_that_is_a_pose_reads_as_its_position_in_its_frame(
 def test_a_cause_without_a_value_says_whether_it_is_unset_or_unknown(
     grasp_of_a_carton,
 ) -> None:
+    """
+    A quality the object leaves undescribed reads as unknown, and a parameter the grasp
+    leaves unset as the robot's default.
+    """
     grasp, extensions = grasp_of_a_carton
+    grasp.grasp_candidate.graspable.material_elasticity = None
     executor_with_grasp(KinematicallySimulatedPlanExecutor, grasp, extensions)
     causes = {
         cause.endpoint.variable_name: cause

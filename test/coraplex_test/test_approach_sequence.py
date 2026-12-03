@@ -16,7 +16,7 @@ from cramph.node import StatechartNode
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.robots.tracy import Tracy
 from semantic_digital_twin.grasping.grasp_candidates import GraspCandidate
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -73,7 +73,7 @@ def boxed_pr2_world(simple_pr2_context):
         connection.origin = HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
             1, 0, 1, reference_frame=world.root
         )
-        graspable = Milk(root=box)
+        graspable = MilkCarton(root=box)
         world.add_semantic_annotation(graspable)
     return world, robot, graspable
 
@@ -176,7 +176,7 @@ def test_a_body_without_collision_is_approached_from_the_clearance_alone(
     with world.modify_world():
         body = Body(name=PrefixedName("no_collision_box"))
         world.add_connection(FixedConnection(parent=world.root, child=body))
-        graspable = Milk(root=body)
+        graspable = MilkCarton(root=body)
         world.add_semantic_annotation(graspable)
     action = GraspApproachingAction()
 
@@ -334,7 +334,7 @@ def _assert_the_gripper_approaches_along_the_grasp(world, end_effector) -> None:
     Assert that the grasp goal turns `end_effector`'s own approach axis onto the grasp
     frame's x-axis, and that the pre-grasp pose lies back along it.
     """
-    graspable = Milk(root=world.root)
+    graspable = MilkCarton(root=world.root)
     grasp = grasp_at_origin(graspable)
     action = GraspApproachingAction()
 

@@ -76,7 +76,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Elevator,
     GroundFloor,
     Handle,
-    Milk,
+    MilkCarton,
     PouringCup,
     Sponge,
     Tool,
@@ -139,8 +139,8 @@ def _arm(world: World) -> Arm:
     return _robot(world).right_arm
 
 
-def _milk(world: World) -> Milk:
-    return world.get_semantic_annotations_by_type(Milk)[0]
+def _milk(world: World) -> MilkCarton:
+    return world.get_semantic_annotations_by_type(MilkCarton)[0]
 
 
 def _pose(world: World) -> Pose3Dimensional:
@@ -393,7 +393,7 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
             node_type=DetectAction,
             build_nodes=lambda world: [
                 DetectAction(
-                    technique=DetectionTechnique.TYPES, object_sem_annotation=Milk
+                    technique=DetectionTechnique.TYPES, object_sem_annotation=MilkCarton
                 )
             ],
         ),
@@ -402,7 +402,7 @@ def _navigation_and_perception_cases() -> list[ActionRoundTripCase]:
             build_nodes=lambda world: [
                 PerceptionTask(
                     query=PerceptionQuery(
-                        semantic_annotation=Milk,
+                        semantic_annotation=MilkCarton,
                         region=_whole_scene(world),
                         robot=_robot(world),
                         world=world,

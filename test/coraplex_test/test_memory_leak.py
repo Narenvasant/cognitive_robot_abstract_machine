@@ -18,7 +18,7 @@ from semantic_digital_twin.datastructures.definitions import TorsoState
 from semantic_digital_twin.robots.pr2 import PR2
 from krrood_spatial_math.spatial_types import Pose3Dimensional
 from krrood_spatial_math.spatial_types_2_dimensional import Pose2Dimensional
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from cramph.composites import Sequence
 
 from ..conftest import SAMPLING_SEED
@@ -70,7 +70,7 @@ def test_ref_chain_after_copy_with_execute_complex_plan(pr2_apartment_context):
     copy_robot = copy_world.get_semantic_annotation_by_id(view.id)
     copy_extensions = robot_extensions(copy_robot)
 
-    milk = copy_world.get_semantic_annotations_by_type(Milk)[0]
+    milk = copy_world.get_semantic_annotations_by_type(MilkCarton)[0]
     description = TransportAction.from_graspable_by_closest_grasps(
         graspable=milk,
         goal_pose=Pose3Dimensional.from_xyz_quaternion(

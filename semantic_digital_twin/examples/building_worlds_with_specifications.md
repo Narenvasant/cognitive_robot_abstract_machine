@@ -360,13 +360,13 @@ children.
 from semantic_digital_twin.specifications.semantic_annotations import (
     SemanticAnnotationWithRootSpecification,
 )
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 
 world = World.create_with_root_body()
 
 milk = SemanticAnnotationWithRootSpecification(
     name="milk",
-    semantic_annotation_type=Milk,
+    semantic_annotation_type=MilkCarton,
     root_specification=BodySpecification.box(
          name="milk", 
          scale=Scale(0.1, 0.1, 0.2),
@@ -374,7 +374,7 @@ milk = SemanticAnnotationWithRootSpecification(
     ),
 ).spawn(world)
 
-assert isinstance(milk, Milk)
+assert isinstance(milk, MilkCarton)
 assert milk in world.semantic_annotations
 assert isinstance(milk.root.parent_connection, FixedConnection)
 print("Spawned", type(milk).__name__, "rooted via", type(milk.root.parent_connection).__name__)
@@ -386,7 +386,7 @@ carries exactly the parameters it uses, offering an `axis` to a fixed connection
 rather than a silently ignored argument.
 
 Setting `connection_specification` on the root specification chooses another connection, so a
-`Milk` may rest rigidly or float freely as a `Connection6DoF`, and a drawer slides on the
+`MilkCarton` may rest rigidly or float freely as a `Connection6DoF`, and a drawer slides on the
 prismatic connection its creator gives it. That connection is the drawer's `movable_joint`.
 
 ```{code-cell} ipython3
@@ -622,7 +622,7 @@ specification = WorldSpecification.from_urdf(
     objects=[
         SemanticAnnotationWithRootSpecification(
             name="milk",
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             root_specification=BodySpecification.box("milk", Scale(0.1, 0.1, 0.2)),
         ),
         BodySpecification.box("cup", Scale(0.07, 0.07, 0.1)),
@@ -630,13 +630,13 @@ specification = WorldSpecification.from_urdf(
 )
 
 world = specification.create_world()
-assert len(world.get_semantic_annotations_by_type(Milk)) == 1
+assert len(world.get_semantic_annotations_by_type(MilkCarton)) == 1
 assert world.get_body_by_name("cup") is not None
 
 # The specification is reusable: each call yields an independent world.
 another_world = specification.create_world()
 assert world is not another_world
-assert len(another_world.get_semantic_annotations_by_type(Milk)) == 1
+assert len(another_world.get_semantic_annotations_by_type(MilkCarton)) == 1
 print("Materialized two independent worlds, each with one milk and one cup")
 ```
 
@@ -741,7 +741,7 @@ world = WorldSpecification.from_urdf(
         ),
         SemanticAnnotationWithRootSpecification(
             name="milk",
-            semantic_annotation_type=Milk,
+            semantic_annotation_type=MilkCarton,
             root_specification=BodySpecification.box(
                 "milk",
                 Scale(0.1, 0.1, 0.2),
@@ -752,7 +752,7 @@ world = WorldSpecification.from_urdf(
 ).create_world()
 
 assert len(world.get_semantic_annotations_by_type(Drawer)) == 1
-assert len(world.get_semantic_annotations_by_type(Milk)) == 1
+assert len(world.get_semantic_annotations_by_type(MilkCarton)) == 1
 print("Semantic annotations:")
 print(*world.semantic_annotations, sep="\n")
 

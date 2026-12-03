@@ -129,7 +129,7 @@ from semantic_digital_twin.robots.stretch import Stretch
 from semantic_digital_twin.robots.tiago import Tiago
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Cup,
-    Milk,
+    MilkCarton,
     Spoon,
 )
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
@@ -452,7 +452,7 @@ def test_reach_action_multi(multiple_robot_apartment_context):
 
     left_arm = left_or_only_arm(view)
 
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     grasp_pose = Pose3Dimensional(reference_frame=milk.root)
     milk_body = milk.root
     milk_body.parent_connection.origin = (
@@ -555,7 +555,7 @@ def test_grasping(multiple_robot_apartment_context):
     world, robot, extensions = multiple_robot_apartment_context
     left_arm = left_or_only_arm(robot)
 
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     grasping_action = GraspingAction(
         grasp_candidate=GraspCandidate.from_body_origin(graspable=milk),
         arm=left_or_only_arm(robot),
@@ -609,7 +609,7 @@ def test_pick_up_multi(multiple_robot_apartment_context, rclpy_node):
         nodes=[
             ParkArmsAction(arms=view.all_arms),
             PickUpAction(
-                grasp_candidate=world.get_semantic_annotations_by_type(Milk)[
+                grasp_candidate=world.get_semantic_annotations_by_type(MilkCarton)[
                     0
                 ].grasp_candidates()[0],
                 arm=left_or_only_arm(view),
@@ -655,14 +655,14 @@ def test_place_multi(multiple_robot_apartment_context):
         nodes=[
             ParkArmsAction(arms=view.all_arms),
             PickUpAction(
-                grasp_candidate=world.get_semantic_annotations_by_type(Milk)[
+                grasp_candidate=world.get_semantic_annotations_by_type(MilkCarton)[
                     0
                 ].grasp_candidates()[0],
                 arm=left_or_only_arm(view),
             ),
             PlaceAction(
                 arm=left_or_only_arm(view),
-                graspable=world.get_semantic_annotations_by_type(Milk)[0],
+                graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
                 goal_pose=Pose3Dimensional(
                     Point3Dimensional.from_iterable(data=[1, -2.2, 0.6]),
                     reference_frame=world.root,
@@ -722,13 +722,13 @@ def test_detect(multiple_robot_apartment_context):
 
     description = DetectAction(
         technique=DetectionTechnique.TYPES,
-        object_sem_annotation=Milk,
+        object_sem_annotation=MilkCarton,
     )
     plan = description
     run_plan(plan, extensions)
     # Detection returns no value; it writes what it saw into the world by moving the
     # perceived annotation's body to the detected pose.
-    milk_annotations = world.get_semantic_annotations_by_type(Milk)
+    milk_annotations = world.get_semantic_annotations_by_type(MilkCarton)
     assert milk_annotations
     perceived = milk_annotations[0]
     assert milk_body in perceived.bodies
@@ -836,7 +836,7 @@ def test_transport(multiple_robot_apartment_context, rclpy_node):
     world, robot, extensions = multiple_robot_apartment_context
 
     description = TransportAction.from_graspable_by_closest_grasps(
-        graspable=world.get_semantic_annotations_by_type(Milk)[0],
+        graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
         goal_pose=Pose3Dimensional(
             Point3Dimensional.from_iterable(data=[3.1, 2.2, 0.95]),
             Quaternion.from_iterable(data=[0.0, 0.0, 1.0, 0.0]),
@@ -1378,7 +1378,7 @@ def test_search_action(multiple_robot_apartment_context) -> None:
     )
     search = SearchAction.looking_around(
         target_location=milk_body.global_pose,
-        object_semantic_annotation=Milk,
+        object_semantic_annotation=MilkCarton,
         context=context_of(extensions),
     )
 
@@ -1404,7 +1404,7 @@ def test_a_search_looks_at_the_target_then_at_the_ends_of_a_cross_around_it(
 
     search = SearchAction.looking_around(
         target_location=target,
-        object_semantic_annotation=Milk,
+        object_semantic_annotation=MilkCarton,
         context=context_of(extensions),
         cross_arm_length=arm,
     )
@@ -1434,7 +1434,7 @@ def test_a_search_detects_within_its_cross_and_the_detection_margin(
 
     search = SearchAction.looking_around(
         target_location=target,
-        object_semantic_annotation=Milk,
+        object_semantic_annotation=MilkCarton,
         context=context_of(extensions),
         cross_arm_length=arm,
         detection_margin=margin,
@@ -1469,7 +1469,7 @@ def test_a_search_leaves_the_world_as_it_found_it(multiple_robot_apartment_conte
     run_plan(
         SearchAction.looking_around(
             target_location=milk_body.global_pose,
-            object_semantic_annotation=Milk,
+            object_semantic_annotation=MilkCarton,
             context=context_of(extensions),
         ),
         extensions,
@@ -1491,7 +1491,7 @@ def test_a_search_tries_the_looks_it_is_given_in_turn(
     look_up = LookAtAndDetectAction(
         look_at=LookAtAction(look_target=above_the_target),
         detect=DetectAction(
-            technique=DetectionTechnique.TYPES, object_sem_annotation=Milk
+            technique=DetectionTechnique.TYPES, object_sem_annotation=MilkCarton
         ),
     )
     search = SearchAction(
@@ -1798,7 +1798,7 @@ def test_a_reach_approaches_at_its_tuned_speeds(
     its final approach speed.
     """
     world, robot, extensions = multiple_robot_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     action = ReachAction(
         grasp_candidate=GraspCandidate(
             milk, Pose3Dimensional(reference_frame=milk.root)
@@ -2080,7 +2080,7 @@ def test_a_kinematically_simulated_pick_is_held_by_the_world(
     the gripper for it to be held at all.
     """
     world, robot, extensions = multiple_robot_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     arm = right_or_only_arm(robot)
     pick_up = PickUpAction(grasp_candidate=milk.grasp_candidates()[0], arm=arm)
 
@@ -2098,7 +2098,7 @@ def test_a_physically_simulated_pick_is_held_by_its_own_grip(
     hold it whether or not the grasp did.
     """
     world, robot, extensions = multiple_robot_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     pick_up = PickUpAction(
         grasp_candidate=milk.grasp_candidates()[0], arm=right_or_only_arm(robot)
     )
@@ -2114,7 +2114,7 @@ def test_a_physically_simulated_place_is_released_by_its_own_grip(
     lets the object go, so the model is left alone here too.
     """
     world, robot, extensions = multiple_robot_apartment_context
-    milk = world.get_semantic_annotations_by_type(Milk)[0]
+    milk = world.get_semantic_annotations_by_type(MilkCarton)[0]
     plan = Sequence(
         nodes=[
             PickUpAction(

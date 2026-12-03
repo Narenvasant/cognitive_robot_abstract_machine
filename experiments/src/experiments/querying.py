@@ -46,7 +46,7 @@ from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Bowl,
     Drawer,
     Handle,
-    Milk,
+    MilkCarton,
     Spoon,
 )
 from krrood_spatial_math.spatial_types import (
@@ -236,7 +236,7 @@ def build_plan(executor: KinematicallySimulatedPlanExecutor) -> StatechartNode:
                 nodes=[
                     FunctionCall(function=_failing_step, failure_types=(PlanFailure,)),
                     TransportAction.from_graspable_by_closest_grasps(
-                        graspable=world.get_semantic_annotations_by_type(Milk)[0],
+                        graspable=world.get_semantic_annotations_by_type(MilkCarton)[0],
                         goal_pose=Pose3Dimensional.from_xyz_rpy(
                             4.9, 3.3, 0.8, yaw=1.57, reference_frame=world.root
                         ),

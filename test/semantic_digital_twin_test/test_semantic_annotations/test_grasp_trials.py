@@ -16,7 +16,7 @@ from semantic_digital_twin.grasping.grasp_trials import GraspPerformer, GraspTri
 from semantic_digital_twin.grasping.object_relative_grasp import GraspResult
 from semantic_digital_twin.semantic_annotations.semantic_annotations import (
     Handle,
-    Milk,
+    MilkCarton,
     Mug,
 )
 from semantic_digital_twin.part_finding.locating import LocatedFacesFinder
@@ -85,8 +85,10 @@ def in_world(annotation_type, shape: trimesh.Trimesh, name: str):
 
 
 @pytest.fixture
-def carton() -> Milk:
-    return in_world(Milk, trimesh.creation.box(extents=[0.06, 0.08, 0.2]), "carton")
+def carton() -> MilkCarton:
+    return in_world(
+        MilkCarton, trimesh.creation.box(extents=[0.06, 0.08, 0.2]), "carton"
+    )
 
 
 @pytest.fixture

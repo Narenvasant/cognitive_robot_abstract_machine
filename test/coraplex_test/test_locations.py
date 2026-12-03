@@ -21,7 +21,7 @@ from semantic_digital_twin.specifications.worlds import WorldSpecification
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.exceptions import ParsingError
 from semantic_digital_twin.robots.pr2 import PR2
-from semantic_digital_twin.semantic_annotations.semantic_annotations import Milk
+from semantic_digital_twin.semantic_annotations.semantic_annotations import MilkCarton
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
 )
@@ -322,7 +322,7 @@ def test_a_reachability_location_offers_the_poses_in_reach_in_the_order_sampled(
 # %% a reachability location stands around the target it is given
 
 
-def _box_in(world: World) -> Milk:
+def _box_in(world: World) -> MilkCarton:
     """
     A graspable box with collision geometry, standing away from the robot.
     """
@@ -330,7 +330,7 @@ def _box_in(world: World) -> Milk:
         name=PrefixedName("box"),
         collision=ShapeCollection([Box(scale=Scale(0.1, 0.1, 0.2))]),
     )
-    graspable = Milk(root=body)
+    graspable = MilkCarton(root=body)
     with world.modify_world():
         world.add_connection(
             FixedConnection(
