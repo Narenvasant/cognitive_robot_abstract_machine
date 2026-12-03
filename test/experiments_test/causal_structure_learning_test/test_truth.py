@@ -116,6 +116,18 @@ def test_the_partial_ancestral_graph_is_the_true_graph_of_its_class():
     assert set(target.edges()) == set(graph.partial_ancestral_graph().edges())
 
 
+def test_the_latent_projection_is_the_true_graph_of_its_class():
+    graph = noisy_or_fork(hidden=["Z"]).graph
+    truth = GraphTruth(graph=graph)
+
+    target = truth.graph_in_class(
+        identified=IdentifiedClass.LATENT_PROJECTION,
+        knowledge=DomainCausalKnowledge(),
+    )
+
+    assert set(target.edges()) == set(graph.latent_projection().edges())
+
+
 # %% adjustment in the truth
 
 

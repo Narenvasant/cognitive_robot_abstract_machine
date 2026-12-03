@@ -66,6 +66,12 @@ class IdentifiedClass(StrEnum):
     The partial ancestral graph, defined without tiers only.
     """
 
+    LATENT_PROJECTION = "latent projection"
+    """
+    The directed and bidirected edges the true graph induces over the observed nodes,
+    a pair joined both ways shown by its bidirected edge.
+    """
+
 
 # %% the truth of a dataset
 
@@ -132,6 +138,8 @@ class GraphTruth:
         :return: The true graph in that class; ``None`` where the class has no true
             graph, such as an equivalence class's with hidden nodes.
         """
+        if identified is IdentifiedClass.LATENT_PROJECTION:
+            return self.graph.latent_projection()
         if identified is IdentifiedClass.PARTIAL_ANCESTRAL_GRAPH:
             if any(knowledge.tiers):
                 return None

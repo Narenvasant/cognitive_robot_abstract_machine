@@ -158,6 +158,45 @@ class EquivalenceClassTooLarge(ProbabilisticModelException):
         )
 
 
+@dataclass(kw_only=True)
+class NeitherDirectedNorBidirectedEdge(ProbabilisticModelException):
+    """
+    Raised when a graph of directed and bidirected edges is given an edge of another
+    kind.
+    """
+
+    edge: GraphEdge
+    """
+    The edge given.
+    """
+
+    def error_message(self) -> str:
+        return f"The edge {self.edge} is neither directed nor bidirected."
+
+    def suggest_correction(self) -> str:
+        return "Give the graph only directed and bidirected edges."
+
+
+@dataclass(kw_only=True)
+class CyclicDirectedEdges(ProbabilisticModelException):
+    """
+    Raised when a graph whose directed edges form a cycle is asked for the directed
+    acyclic graphs it stands for, of which there are none.
+    """
+
+    cycle: list[GraphNode]
+    """
+    The nodes of one cycle, in its order.
+    """
+
+    def error_message(self) -> str:
+        listed = " → ".join(node.name for node in [*self.cycle, self.cycle[0]])
+        return f"The directed edges form the cycle {listed}."
+
+    def suggest_correction(self) -> str:
+        return "Remove one of the cycle's edges."
+
+
 # %% learning a graph
 
 
@@ -313,6 +352,22 @@ class UnsupportedKnowledgeUnderLatentConfounding(UnsupportedKnowledge):
 
     def suggest_correction(self) -> str:
         return self.kind.correction_under_latent_confounding
+
+
+@dataclass(kw_only=True)
+class UnsupportedKnowledgeOfAnyKind(UnsupportedKnowledge):
+    """
+    Raised when knowledge is given to a learner that takes none.
+    """
+
+    def error_message(self) -> str:
+        return f"The learner takes no knowledge, so it cannot use {self.kind}."
+
+    def suggest_correction(self) -> str:
+        return (
+            "Learn without the knowledge, or with the Peter-Clark algorithm, whose "
+            "search obeys it."
+        )
 
 
 @dataclass(kw_only=True)

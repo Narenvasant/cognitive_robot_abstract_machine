@@ -1,7 +1,7 @@
 """
 Learning a causal graph from the rows a model is fitted on with causal-learn
 :cite:p:`zheng2024causal`, by a constraint-based, score-based, exact, context-aware or
-linear non-Gaussian search, from a flat table or from the tables a relational circuit is
+linear non-Gaussian search, with or without hidden common causes, from a flat table or from the tables a relational circuit is
 fitted on.
 """
 
@@ -26,7 +26,7 @@ from causallearn.search.ConstraintBased.CDNOD import (
     cdnod as changing_distribution_discovery,
 )
 from causallearn.search.ConstraintBased.FCI import fci as fast_causal_inference
-from causallearn.search.FCMBased.lingam import DirectLiNGAM
+from causallearn.search.FCMBased.lingam import RCD, DirectLiNGAM
 from causallearn.search.ConstraintBased.PC import pc as peter_clark
 from causallearn.search.PermutationBased.BOSS import boss as best_order_score_search
 from causallearn.search.PermutationBased.GRaSP import (
@@ -89,6 +89,7 @@ from krrood.probabilistic_models.causal_structure.exceptions import (
     TooManyVariablesToSearchExactly,
     UnknownGraphNode,
     UnsupportedKnowledgeAboutDirectEdges,
+    UnsupportedKnowledgeOfAnyKind,
     UnsupportedKnowledgeUnderLatentConfounding,
 )
 from krrood.probabilistic_models.causal_structure.hidden_variable_graph import (
@@ -105,6 +106,9 @@ from krrood.probabilistic_models.causal_structure.graph import (
 )
 from krrood.probabilistic_models.causal_structure.identification import (
     AdjustmentSelector,
+)
+from krrood.probabilistic_models.causal_structure.mixed_graph import (
+    AcyclicDirectedMixedGraph,
 )
 from krrood.probabilistic_models.causal_structure.relational_checks import (
     ExampleToPartCheck,
@@ -1073,20 +1077,14 @@ class ExactScoreSearchStructureLearner(DiscretizedTableStructureLearner[CausalGr
 
 
 @dataclass(kw_only=True)
-class DirectLinearNonGaussianStructureLearner(
-    DiscretizedTableStructureLearner[CausalGraph]
+class LinearNonGaussianStructureLearner(
+    DiscretizedTableStructureLearner[MarkedGraphType], ABC
 ):
     """
-    DirectLiNGAM :cite:p:`shimizu2011directlingam`, which finds the causal order of
-    linear relations with non-Gaussian noise one exogenous variable at a time, and
-    prunes the edges by adaptive lasso, giving one directed acyclic graph.
+    Learns a causal graph from continuous columns whose relations are linear and whose
+    noise is non-Gaussian.
 
-    .. note::
-        It assumes linear relations, an acyclic graph, continuous and mutually
-        independent non-Gaussian noise, and no hidden common cause; under them the graph
-        itself, not only its equivalence class, is identified. Tiers become knowledge
-        that no directed path leads from a later tier to an earlier one, which says the
-        same; required and forbidden edges cannot be said about paths and raise.
+    A subclass binds the kind of graph it learns.
     """
 
     maximum_refused_value_count: int = 10
@@ -1101,6 +1099,43 @@ class DirectLinearNonGaussianStructureLearner(
         """
         return False
 
+    def encode(self, *, columns: pd.DataFrame) -> npt.NDArray:
+        """
+        :raises FewValuedColumns: Also, unlike :meth:`DiscretizedTableStructureLearner.encode`,
+            if a column holds at most :attr:`maximum_refused_value_count` distinct
+            values.
+        """
+        numbers = super().encode(columns=columns)
+        few_valued = [
+            name
+            for name in columns.columns
+            if columns[name].nunique() <= self.maximum_refused_value_count
+        ]
+        if few_valued:
+            raise FewValuedColumns(
+                column_names=few_valued,
+                maximum_value_count=self.maximum_refused_value_count,
+            )
+        return numbers
+
+
+@dataclass(kw_only=True)
+class DirectLinearNonGaussianStructureLearner(
+    LinearNonGaussianStructureLearner[CausalGraph]
+):
+    """
+    DirectLiNGAM :cite:p:`shimizu2011directlingam`, which finds the causal order of
+    linear relations with non-Gaussian noise one exogenous variable at a time, and
+    prunes the edges by adaptive lasso, giving one directed acyclic graph.
+
+    .. note::
+        It assumes linear relations, an acyclic graph, continuous and mutually
+        independent non-Gaussian noise, and no hidden common cause; under them the graph
+        itself, not only its equivalence class, is identified. Tiers become knowledge
+        that no directed path leads from a later tier to an earlier one, which says the
+        same; required and forbidden edges cannot be said about paths and raise.
+    """
+
     def learn_edges(
         self,
         *,
@@ -1109,25 +1144,17 @@ class DirectLinearNonGaussianStructureLearner(
         domain_knowledge: CausalLearnKnowledge,
     ) -> list[GraphEdge]:
         """
-        :raises FewValuedColumns: If a column holds at most
-            :attr:`maximum_refused_value_count` distinct values.
-        :raises UnsupportedKnowledgeAboutDirectEdges: If the knowledge has required or forbidden
-            edges.
+        :raises UnsupportedKnowledgeAboutDirectEdges: If the knowledge has required or
+            forbidden edges.
         """
-        few_valued = [
-            node.name
-            for index, node in enumerate(nodes)
-            if len(np.unique(levels[:, index])) <= self.maximum_refused_value_count
-        ]
-        if few_valued:
-            raise FewValuedColumns(
-                column_names=few_valued,
-                maximum_value_count=self.maximum_refused_value_count,
-            )
         if domain_knowledge.required_rules_specs:
-            raise UnsupportedKnowledgeAboutDirectEdges(kind=KnowledgeKind.REQUIRED_EDGES)
+            raise UnsupportedKnowledgeAboutDirectEdges(
+                kind=KnowledgeKind.REQUIRED_EDGES
+            )
         if domain_knowledge.forbidden_rules_specs:
-            raise UnsupportedKnowledgeAboutDirectEdges(kind=KnowledgeKind.FORBIDDEN_EDGES)
+            raise UnsupportedKnowledgeAboutDirectEdges(
+                kind=KnowledgeKind.FORBIDDEN_EDGES
+            )
         model = DirectLiNGAM(
             prior_knowledge=self.path_knowledge(
                 domain_knowledge=domain_knowledge, nodes=nodes
@@ -1164,6 +1191,62 @@ class DirectLinearNonGaussianStructureLearner(
                 ):
                     knowledge[to_index, from_index] = 0
         return knowledge
+
+
+@dataclass(kw_only=True)
+class RepetitiveCausalDiscoveryStructureLearner(
+    LinearNonGaussianStructureLearner[AcyclicDirectedMixedGraph]
+):
+    """
+    Repetitive causal discovery :cite:p:`maeda2020rcd`: each variable's ancestors and
+    parents from regressions on small sets of variables, and a bidirected edge for each
+    pair whose noise stays correlated, which a hidden variable causes both of.
+
+    .. note::
+        It assumes linear relations, an acyclic graph, and independent non-Gaussian
+        noise of the recorded and hidden variables. It takes no knowledge, and runs with
+        causal-learn's defaults.
+    """
+
+    @staticmethod
+    def to_causal_learn_knowledge(
+        *,
+        domain_knowledge: DomainCausalKnowledge,
+    ) -> CausalLearnKnowledge:
+        """
+        :raises UnsupportedKnowledgeOfAnyKind: If the knowledge has tiers, required or
+            forbidden edges.
+        """
+        if any(domain_knowledge.tiers):
+            raise UnsupportedKnowledgeOfAnyKind(kind=KnowledgeKind.TIERS)
+        if domain_knowledge.required_edges:
+            raise UnsupportedKnowledgeOfAnyKind(kind=KnowledgeKind.REQUIRED_EDGES)
+        if domain_knowledge.forbidden_edges:
+            raise UnsupportedKnowledgeOfAnyKind(kind=KnowledgeKind.FORBIDDEN_EDGES)
+        return DiscretizedTableStructureLearner.to_causal_learn_knowledge(
+            domain_knowledge=domain_knowledge
+        )
+
+    def learn_edges(
+        self,
+        *,
+        levels: npt.NDArray[np.integer],
+        nodes: list[GraphNode],
+        domain_knowledge: CausalLearnKnowledge,
+    ) -> list[GraphEdge]:
+        """
+        :return: A directed edge from each variable to each it causes directly, and a
+            bidirected edge between each pair a hidden variable causes both of.
+        """
+        adjacency = RCD().fit(levels).adjacency_matrix_
+        confounded = np.isnan(adjacency)
+        return [
+            GraphEdge.directed_edge(nodes[cause], nodes[effect])
+            for effect, cause in np.argwhere(~confounded & (adjacency != 0))
+        ] + [
+            GraphEdge.bidirected_edge(first=nodes[first], second=nodes[second])
+            for first, second in np.argwhere(np.triu(confounded))
+        ]
 
 
 @dataclass(kw_only=True)

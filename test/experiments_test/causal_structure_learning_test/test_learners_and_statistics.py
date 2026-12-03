@@ -165,6 +165,35 @@ def test_direct_lingam_is_scored_against_the_true_graph_itself():
     )
 
 
+def test_repetitive_causal_discoverys_assumptions_hold_with_hidden_causes_on_linear_non_gaussian_columns():
+    specifications = [
+        DatasetSpecification(
+            mechanism=mechanism,
+            node_count=6,
+            hidden_count=hidden_count,
+            sample_count=1000,
+            seed_sequence=ComparableSeedSequence(entropy=(0,)),
+        )
+        for mechanism in Mechanism
+        for hidden_count in (0, 2)
+    ]
+
+    assert {
+        (specification.mechanism, specification.hidden_count)
+        for specification in specifications
+        if BenchmarkLearner.REPETITIVE_CAUSAL_DISCOVERY.assumptions_hold(
+            specification=specification
+        )
+    } == {(Mechanism.LINEAR_NON_GAUSSIAN, 0), (Mechanism.LINEAR_NON_GAUSSIAN, 2)}
+
+
+def test_repetitive_causal_discovery_is_scored_against_the_latent_projection():
+    assert (
+        BenchmarkLearner.REPETITIVE_CAUSAL_DISCOVERY.identified_class
+        is IdentifiedClass.LATENT_PROJECTION
+    )
+
+
 # %% paired tests
 
 
