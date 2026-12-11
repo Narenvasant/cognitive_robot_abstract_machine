@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import cached_property
 
@@ -32,6 +32,7 @@ from semantic_digital_twin.world_description.world_entity import (
 
 from coraplex.datastructures.enums import (
     CuttingTechnique,
+    GraspOutcome,
     MixingPattern,
     PouringSide,
     SlicingPriority,
@@ -43,6 +44,12 @@ from coraplex.exceptions import (
     WipingTargetMissing,
 )
 from cramph.node import StatechartNode
+from cramph.world_access import WorldAccess
+from krrood.class_diagrams.class_diagram import ClassDiagram
+from krrood.entity_query_language.factories import variable
+from krrood.parametrization.causal_relation import CausalRelation
+from krrood.patterns.classproperty import classproperty
+from krrood.patterns.field_metadata import JSONMetadata
 from coraplex.robot_plans.actions.base import (
     Action,
     ActionOfSteps,
@@ -53,6 +60,7 @@ from coraplex.robot_plans.actions.base import (
 from coraplex.robot_plans.mixins import (
     HasArmParameter,
     HasToolParameter,
+    HasVariablePoses,
     MovesToolCenterPoint,
 )
 from cramph.composites import Parallel, PausedUntilTrue
@@ -421,11 +429,31 @@ class WipingAction(ToolMotionAction, TryAllAction):
 
 @dataclass(kw_only=True, eq=False, repr=False)
 class PouringAction(
-    FullBodyControlledAction, MovesToolCenterPoint, SequentialAction, HasArmParameter
+    FullBodyControlledAction,
+    MovesToolCenterPoint,
+    SequentialAction,
+    HasArmParameter,
+    HasVariablePoses,
 ):
     """
     Pour from a held source container into a target container by tilting the source next
     to the target's rim.
+
+    How the source is held is measured when the pour starts, so the pour can be planned
+    before the source is picked up.
+    """
+
+    _tool_goals: list[Pose3Dimensional] = field(
+        default_factory=list,
+        init=False,
+        repr=False,
+        metadata=JSONMetadata(serialize=True).as_dict(),
+    )
+    """
+    The tool frame goals standing the source upright next to the target's rim and
+    tilting it, set to the hold measured when this pour starts.
+
+    Sent along with the pour, because a receiver does not expand it again.
     """
 
     target_container: Body
@@ -466,6 +494,20 @@ class PouringAction(
     TCP height in meters above the target container for the pre-pour pose.
     """
 
+    @classproperty
+    def causal_relations(cls) -> list[CausalRelation]:
+        """
+        :return: That :attr:`tilt_angle`, how far the held source container is turned
+            over, decides whether the fingers keep holding it.
+        """
+        return [
+            CausalRelation.between(
+                class_diagram=ClassDiagram(classes=[cls]),
+                cause=variable(cls, []).tilt_angle,
+                effect=GraspOutcome.OBJECT_HELD,
+            )
+        ]
+
     def _effective_pour_side(self) -> PouringSide:
         """
         :return: The requested pour side, or the side of the pouring arm if none was
@@ -477,15 +519,22 @@ class PouringAction(
             return PouringSide.RIGHT
         return PouringSide.LEFT
 
+    @property
+    def _source_T_tool_frame(self) -> np.ndarray:
+        """
+        :return: Where the arm's tool frame is in the frame of the source container it
+            holds, as a homogeneous transformation.
+        """
+        return self.world.compute_forward_kinematics_np(
+            root=self.source_container.root, tip=self.arm.end_effector.tool_frame
+        )
+
     def _mouth_height_above_tool_frame(self) -> float:
         """
         :return: Height in meters of the source container's opening above the arm's
-            tool frame, measured along the tool frame's z axis.
+            tool frame, measured along the source container's z axis, which points up
+            while it stands upright.
         """
-        tool_frame = self.arm.end_effector.tool_frame
-        tool_frame_T_source = self.world.compute_forward_kinematics_np(
-            root=tool_frame, tip=self.source_container.root
-        )
         bounding_box = (
             self.source_container.root.visual.bounding_box_collection_in_frame(
                 reference_frame=self.source_container.root
@@ -499,7 +548,7 @@ class PouringAction(
                 1.0,
             ]
         )
-        return float((tool_frame_T_source @ mouth_in_source)[2])
+        return float(mouth_in_source[2] - self._source_T_tool_frame[2, 3])
 
     def _approach_direction(
         self, *, target_pose: Pose3Dimensional, robot_pose: Pose3Dimensional
@@ -534,8 +583,9 @@ class PouringAction(
 
     def _pour_poses(self) -> tuple[Pose3Dimensional, Pose3Dimensional]:
         """
-        :return: The pre-pour pose next to the target container's rim and the tilted
-            pouring pose.
+        :return: The tool frame poses that stand the source container upright next to
+            the target container's rim and that tilt it into the pouring pose, however
+            the arm holds it.
         """
         pour_side = self._effective_pour_side()
         target_pose = self.target_container.global_pose
@@ -576,12 +626,21 @@ class PouringAction(
             self.tilt_angle if pour_side == PouringSide.RIGHT else -self.tilt_angle
         )
         tilted_rotation = base_rotation * Rotation.from_euler("y", signed_tilt_angle)
+        source_rotation_tool_frame = Rotation.from_matrix(
+            self._source_T_tool_frame[:3, :3]
+        )
 
         pre_pour_pose = self._pose_from_rotation(
-            x=pour_x, y=pour_y, z=pour_z, rotation=base_rotation
+            x=pour_x,
+            y=pour_y,
+            z=pour_z,
+            rotation=base_rotation * source_rotation_tool_frame,
         )
         pour_pose = self._pose_from_rotation(
-            x=pour_x, y=pour_y, z=pour_z, rotation=tilted_rotation
+            x=pour_x,
+            y=pour_y,
+            z=pour_z,
+            rotation=tilted_rotation * source_rotation_tool_frame,
         )
         return pre_pour_pose, pour_pose
 
@@ -617,10 +676,41 @@ class PouringAction(
     def create_steps(self) -> list[StatechartNode]:
         """
         :return: The goals moving the source container to the pre-pour pose and then
-            tilting it into the pouring pose.
+            tilting it into the pouring pose, both set when this pour starts.
         """
-        pre_pour_pose, pour_pose = self._pour_poses()
-        return [
-            self.tool_center_point_goal(target=pre_pour_pose, arm=self.arm),
-            self.tool_center_point_goal(target=pour_pose, arm=self.arm),
+        self._tool_goals = [
+            self.create_variable_pose(name="pre-pour", reference_frame=self.world.root),
+            self.create_variable_pose(name="pour", reference_frame=self.world.root),
         ]
+        return [
+            self.tool_center_point_goal(target=goal, arm=self.arm)
+            for goal in self._tool_goals
+        ]
+
+    @property
+    def variable_poses(self) -> list[Pose3Dimensional]:
+        return self._tool_goals
+
+    def compute_world_access(self) -> WorldAccess:
+        """
+        Differs from :meth:`~cramph.node.StatechartNode.compute_world_access` in also
+        reading where :attr:`source_container` is attached, since how it is held is
+        measured there when the pour starts.
+        """
+        return (
+            super()
+            .compute_world_access()
+            .union_with(
+                other=WorldAccess(read_frames=frozenset({self.source_container.root}))
+            )
+        )
+
+    def on_start(self) -> None:
+        """
+        Differs from :meth:`~coraplex.robot_plans.actions.base.Action.on_start` in also
+        setting :attr:`_tool_goals` to the pour poses of the hold :attr:`arm` has on
+        :attr:`source_container` now.
+        """
+        super().on_start()
+        for variable_pose, pose in zip(self._tool_goals, self._pour_poses()):
+            self.set_variable_pose(variable_pose=variable_pose, value=pose)

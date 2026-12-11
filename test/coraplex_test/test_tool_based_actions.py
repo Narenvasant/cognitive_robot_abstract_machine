@@ -29,6 +29,7 @@ from giskardpy.motion_statechart.graph_node import ConvergingTask, MotionNodeArt
 from giskardpy.motion_statechart.monitors.cartesian_monitors import PositionReached
 from giskardpy.motion_statechart.tasks.align_planes import AlignPlanes
 from giskardpy.motion_statechart.tasks.cartesian_tasks import (
+    CartesianPose,
     CartesianPositionTrajectory,
 )
 from cramph.composites import PausedUntilTrue, Sequence
@@ -339,6 +340,105 @@ def test_pouring_action_pour_point_lands_on_target_container_center(
 
     assert mouth_in_world[0] == pytest.approx(float(container.global_pose.x), abs=1e-6)
     assert mouth_in_world[1] == pytest.approx(float(container.global_pose.y), abs=1e-6)
+
+
+def test_pouring_keeps_a_source_held_from_its_side_upright_and_tilts_it_by_the_angle(
+    tool_action_world,
+):
+    """
+    The source is held with its upright axis along the tool frame's x axis, as a hand
+    approaching it from its side holds it: the pre-pour pose stands it upright and the
+    pour turns it over by the tilt angle.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    tool_frame = robot.right_arm.end_effector.tool_frame
+    shape_collection = ShapeCollection(shapes=[Box(scale=Scale(x=0.06, y=0.06, z=0.1))])
+    held_source = Body(
+        name=PrefixedName(name="source held from its side"),
+        collision=shape_collection,
+        visual=shape_collection,
+    )
+    with world.modify_world():
+        world.add_kinematic_structure_entity(kinematic_structure_entity=held_source)
+        world.add_connection(
+            connection=FixedConnection(
+                parent=tool_frame,
+                child=held_source,
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                    x=0.04, pitch=np.pi / 2, reference_frame=tool_frame
+                ),
+            )
+        )
+    action = PouringAction(
+        target_container=container,
+        source_container=PouringCup(root=held_source),
+        arm=robot.right_arm,
+    )
+    expand(action, extensions)
+    tool_frame_T_source = world.compute_forward_kinematics_np(
+        root=tool_frame, tip=held_source
+    )
+
+    upright_axes = [
+        (pose.to_coordinate_change().to_np() @ tool_frame_T_source)[:3, 2]
+        for pose in action._pour_poses()
+    ]
+
+    assert (
+        upright_axes[0].tolist(),
+        float(np.arccos(np.clip(upright_axes[1][2], -1.0, 1.0))),
+    ) == (
+        pytest.approx([0.0, 0.0, 1.0], abs=1e-9),
+        pytest.approx(action.tilt_angle, abs=1e-9),
+    )
+
+
+def test_a_pour_planned_before_its_source_is_held_aims_for_the_hold_when_it_starts(
+    tool_action_world,
+):
+    """
+    The pour is planned while the source still stands apart from the gripper, as it
+    does before a pick-up, so how the arm holds it is measured only when the pour
+    starts: its goals then stand the held source upright and tilt it by the angle.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    pour = PouringAction(
+        target_container=container,
+        source_container=PouringCup(root=tool_body),
+        arm=robot.right_arm,
+    )
+    executor = simulated_executor(extensions)
+    executor.compile(statechart=statechart_of(executor, Sequence(nodes=[pour])))
+    tool_frame = robot.right_arm.end_effector.tool_frame
+    with world.modify_world():
+        world.remove_connection(connection=tool_body.parent_connection)
+        world.add_connection(
+            connection=FixedConnection(
+                parent=tool_frame,
+                child=tool_body,
+                parent_T_connection_expression=HomogeneousTransformationMatrix3Dimensional.from_xyz_rpy(
+                    x=0.04, pitch=np.pi / 2, reference_frame=tool_frame
+                ),
+            )
+        )
+    tool_frame_T_source = world.compute_forward_kinematics_np(
+        root=tool_frame, tip=tool_body
+    )
+
+    pour.on_start()
+
+    upright_axes = [
+        (goal.goal_pose.evaluate() @ tool_frame_T_source)[:3, 2]
+        for goal in pour.descendants
+        if isinstance(goal, CartesianPose)
+    ]
+    assert (
+        upright_axes[0].tolist(),
+        float(np.arccos(np.clip(upright_axes[1][2], -1.0, 1.0))),
+    ) == (
+        pytest.approx([0.0, 0.0, 1.0], abs=1e-9),
+        pytest.approx(pour.tilt_angle, abs=1e-9),
+    )
 
 
 def test_mixing_action_orm_roundtrip(tool_action_world, coraplex_testing_session):

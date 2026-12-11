@@ -29,13 +29,17 @@ from coraplex.plans.failure_diagnosis.exceptions import (
 )
 from coraplex.plans.failures import ObjectNotHeld
 from coraplex.plans.plan_transformation import PlanTransformation
+from coraplex.robot_plans.actions.base import SequentialAction
+from coraplex.robot_plans.actions.composite.tool_based import PouringAction
 from coraplex.robot_plans.actions.core.navigation import NavigateAction
 from coraplex.robot_plans.actions.core.pick_up import GraspingAction
 from coraplex.robot_plans.actions.core.robot_body import MoveFingersToWidthAction
+from coraplex.robot_plans.mixins import HasArmParameter
 from coraplex.robot_plans.plan_transformations import (
     CloseFingersToObjectWidth,
     WatchThatTheGraspHoldsItsObject,
 )
+from cramph.composites import Sequence
 from cramph.context import StatechartContext
 from cramph.node import StatechartNode
 from cramph.nodes_for_testing import ConstTrueNode
@@ -45,13 +49,22 @@ from giskardpy.motion_statechart.monitors.grasp_monitors import (
     HoldingObject,
     StillGrasping,
 )
-from giskardpy.motion_statechart.tasks.gripper import MovesGripperToConfiguration
-from krrood.parametrization.causal_relation import OutcomeEndpoint
+from giskardpy.motion_statechart.tasks.gripper import (
+    MoveFingers,
+    MovesGripperToConfiguration,
+)
+from giskardpy.motion_statechart.tasks.joint_tasks import JointPositionList
+from krrood.class_diagrams.class_diagram import ClassDiagram
+from krrood.entity_query_language.factories import variable
+from krrood.parametrization.causal_relation import CausalRelation, OutcomeEndpoint
+from krrood.patterns.classproperty import classproperty
 from krrood_spatial_math.spatial_types import (
     HomogeneousTransformationMatrix3Dimensional,
     Pose3Dimensional,
     RotationMatrix,
 )
+from semantic_digital_twin.datastructures.definitions import GripperState
+from semantic_digital_twin.datastructures.joint_state import JointState
 from semantic_digital_twin.datastructures.prefixed_name import PrefixedName
 from semantic_digital_twin.datastructures.robots.gripper_configuration import (
     GripperConfiguration,
@@ -113,6 +126,79 @@ class GripperGoalNotMovingTheFingerJoints(ConstTrueNode, MovesGripperToConfigura
         tolerate_finger_stall: bool = False,
     ) -> StatechartNode:
         return cls()
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class GripperGoalStoppedByTheObject(JointPositionList, MovesGripperToConfiguration):
+    """
+    Closes a gripper only part of the way, as fingers stopped by the object between them
+    are, without a width goal for the fingers that would tell how far they were sent.
+    """
+
+    @classproperty
+    def opening_left(cls) -> float:
+        """
+        :return: How far the fingers stay open, as a fraction of the way from closed to
+            open: where they stand on the carton of :func:`grasp_of_a_carton`.
+        """
+        return 0.2
+
+    @classmethod
+    def create_gripper_goal(
+        cls,
+        *,
+        configuration: GripperConfiguration,
+        finger_stall_minimum_time: float | None = None,
+        tolerate_finger_stall: bool = False,
+    ) -> GripperGoalStoppedByTheObject:
+        opened = configuration.end_effector.default_configuration(
+            state_type=GripperState.OPEN
+        ).joint_state
+        return cls(
+            goal_state=JointState.from_mapping(
+                mapping={
+                    connection: closed
+                    + cls.opening_left
+                    * (opened.target_value(connection=connection) - closed)
+                    for connection, closed in configuration.joint_state.items()
+                }
+            )
+        )
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class TiltLettingTheHeldObjectSlip(SequentialAction, HasArmParameter):
+    """
+    Tilts the object :attr:`arm` holds, declaring that how far it tilts decides whether
+    the object stays held, while the fingers close all the way as if it slipped out.
+    """
+
+    tilt_angle: float = 1.0
+    """
+    How far the held object is tilted, in radians.
+    """
+
+    @classproperty
+    def causal_relations(cls) -> list[CausalRelation]:
+        """
+        :return: That :attr:`tilt_angle` decides whether the fingers hold the object.
+        """
+        return [
+            CausalRelation.between(
+                class_diagram=ClassDiagram(classes=[cls]),
+                cause=variable(cls, []).tilt_angle,
+                effect=GraspOutcome.OBJECT_HELD,
+            )
+        ]
+
+    def create_steps(self) -> list[StatechartNode]:
+        return [
+            MoveFingers.create_gripper_goal(
+                configuration=self.arm.end_effector.default_configuration(
+                    state_type=GripperState.CLOSE
+                )
+            )
+        ]
 
 
 @pytest.fixture
@@ -470,6 +556,15 @@ def test_a_cause_that_is_a_pose_reads_as_its_position_in_its_frame(
     )
 
 
+def test_a_pour_holds_its_source_depending_on_how_far_it_tilts_it() -> None:
+    [relation] = PouringAction.causal_relations
+
+    assert (relation.first.name, relation.second) == (
+        "PouringAction.tilt_angle",
+        OutcomeEndpoint(outcome=GraspOutcome.OBJECT_HELD),
+    )
+
+
 def test_a_grasp_of_milk_in_its_carton_is_decided_by_the_elasticity_of_the_carton(
     grasp_of_a_carton,
 ) -> None:
@@ -592,3 +687,43 @@ def test_a_cause_acting_through_another_is_listed_under_it(grasp_of_a_carton) ->
     )
 
     assert lines[lines.index(f"- {mass}") + 1] == f"    - {mass_density}"
+
+
+def test_an_object_slipping_out_during_a_later_action_has_that_actions_causes_too(
+    grasp_of_a_carton,
+) -> None:
+    """
+    The grasp's fingers stop short of closing, as if on the carton, so the watch counts
+    the carton as held until the tilt after the grasp closes them past it. The tilt was
+    running when the carton slipped out, so how far it tilts is a declared cause of the
+    carton being held, after the grasp's own.
+    """
+    grasp, extensions = grasp_of_a_carton
+    grasp.gripper_goal_type = GripperGoalStoppedByTheObject
+    tilt = TiltLettingTheHeldObjectSlip(arm=grasp.arm)
+    executor = ExecutorWatchingGrasps(
+        context=StatechartContext.with_extensions(
+            world=grasp.grasp_candidate.graspable.root._world, extensions=extensions
+        )
+    )
+    statechart = Statechart(context=executor.context)
+    statechart.add_node(node=Sequence(nodes=[grasp, tilt]))
+    executor.compile(statechart=statechart)
+    outcome = executor.attempt()
+    [diagnosis] = FailureDiagnoser.from_statechart(
+        statechart=statechart
+    ).diagnose_failure(failure=outcome.failure)
+    [tilt_relation] = TiltLettingTheHeldObjectSlip.causal_relations
+
+    assert (
+        type(diagnosis),
+        diagnosis.running_action_run.node,
+        [cause.endpoint for cause in diagnosis.declared_causes],
+        diagnosis.declared_causes[-1].value,
+    ) == (
+        GraspDidNotHoldObject,
+        tilt,
+        [cause.endpoint for cause in declared_causes_of_holding(grasp)]
+        + [tilt_relation.first],
+        tilt.tilt_angle,
+    )

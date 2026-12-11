@@ -502,8 +502,9 @@ class GraspDidNotHoldObject(FailureDiagnosis):
 
     declared_causes: list[DeclaredCause]
     """
-    The causes of :attr:`grasp` holding its object that the actions of the plan
-    declare, with their values in this run.
+    The causes of the object being held that the actions of the plan declare, those of
+    :attr:`grasp` holding it and then those of the action of
+    :attr:`running_action_run` keeping it held, with their values in this run.
     """
 
     @classmethod
@@ -528,15 +529,31 @@ class GraspDidNotHoldObject(FailureDiagnosis):
             ),
             None,
         )
+        running_action_run = diagnoser.innermost_action_run_at(
+            tick=origin_run.last_tick
+        )
+        actions_deciding_holding = [
+            action
+            for action in (
+                grasp,
+                None if running_action_run is None else running_action_run.node,
+            )
+            if action is not None
+        ]
+        holding = dict.fromkeys(
+            DeclaredCausalGraph.variable_of(
+                action=action,
+                endpoint=OutcomeEndpoint(outcome=GraspOutcome.OBJECT_HELD),
+            )
+            for action in actions_deciding_holding
+        )
         return cls(
             reported_run=reported_run,
             origin_run=origin_run,
             root_causes=diagnoser.find_causes_of_observation(run=origin_run),
             not_held=not_held,
             grasp=grasp,
-            running_action_run=diagnoser.innermost_action_run_at(
-                tick=origin_run.last_tick
-            ),
+            running_action_run=running_action_run,
             was_held=any(
                 isinstance(run.node, HoldingObject)
                 and run.node.still_grasping is not_held.still_grasping
@@ -544,17 +561,13 @@ class GraspDidNotHoldObject(FailureDiagnosis):
                 and run.last_tick <= origin_run.last_tick
                 for run in diagnoser.runs.all_runs
             ),
-            declared_causes=(
-                []
-                if grasp is None
-                else DeclaredCause.from_graph(
-                    graph=diagnoser.declared_causal_graph,
-                    effect=DeclaredCausalGraph.variable_of(
-                        action=grasp,
-                        endpoint=OutcomeEndpoint(outcome=GraspOutcome.OBJECT_HELD),
-                    ),
+            declared_causes=[
+                cause
+                for effect in holding
+                for cause in DeclaredCause.from_graph(
+                    graph=diagnoser.declared_causal_graph, effect=effect
                 )
-            ),
+            ],
         )
 
     @classproperty
