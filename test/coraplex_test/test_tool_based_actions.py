@@ -393,6 +393,69 @@ def test_pouring_keeps_a_source_held_from_its_side_upright_and_tilts_it_by_the_a
     )
 
 
+def test_a_source_held_from_its_side_is_tilted_by_rolling_the_hand_about_its_approach(
+    tool_action_world,
+):
+    """
+    A hand reaching the source from its side tilts it by turning about the axis it
+    approached along, which stays level, rather than by pointing that axis downwards.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    held_source = _attach_box_to_gripper(
+        world, robot, "source held from its side", (0.06, 0.06, 0.1), 0.0
+    )
+    action = PouringAction(
+        target_container=container,
+        source_container=PouringCup(root=held_source),
+        arm=robot.right_arm,
+    )
+    expand(action, extensions)
+    approach_in_tool_frame = robot.right_arm.end_effector.approach_axis.to_np()[:3]
+
+    pre_pour_approach, pour_approach = [
+        pose.to_coordinate_change().to_np()[:3, :3] @ approach_in_tool_frame
+        for pose in action._pour_poses()
+    ]
+
+    assert (pour_approach.tolist(), float(pour_approach[2])) == (
+        pytest.approx(pre_pour_approach.tolist(), abs=1e-9),
+        pytest.approx(0.0, abs=1e-9),
+    )
+
+
+def test_a_hand_rolling_the_source_reaches_away_from_the_robot(tool_action_world):
+    """
+    Of the two ways to lay the approach along the tilt axis, the hand takes the one
+    reaching from the robot towards the target container, not back towards the robot.
+    """
+    world, robot, extensions, container, tool_body = tool_action_world
+    held_source = _attach_box_to_gripper(
+        world, robot, "source held from its side", (0.06, 0.06, 0.1), 0.0
+    )
+    action = PouringAction(
+        target_container=container,
+        source_container=PouringCup(root=held_source),
+        arm=robot.right_arm,
+    )
+    expand(action, extensions)
+    approach_in_tool_frame = robot.right_arm.end_effector.approach_axis.to_np()[:3]
+    _, pour_pose = action._pour_poses()
+
+    pour_approach = (
+        pour_pose.to_coordinate_change().to_np()[:3, :3] @ approach_in_tool_frame
+    )
+
+    assert pour_approach[:2].tolist() == pytest.approx(
+        list(
+            action._approach_direction(
+                target_pose=container.global_pose,
+                robot_pose=robot.root.global_pose,
+            )
+        ),
+        abs=1e-9,
+    )
+
+
 def test_a_pour_planned_before_its_source_is_held_aims_for_the_hold_when_it_starts(
     tool_action_world,
 ):

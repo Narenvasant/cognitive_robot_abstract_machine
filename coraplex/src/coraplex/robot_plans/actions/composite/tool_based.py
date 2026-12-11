@@ -629,20 +629,59 @@ class PouringAction(
         source_rotation_tool_frame = Rotation.from_matrix(
             self._source_T_tool_frame[:3, :3]
         )
+        held_rotation = (
+            self._turn_of_approach_onto_tilt_axis(
+                source_rotation_tool_frame=source_rotation_tool_frame,
+                base_rotation=base_rotation,
+                reach_direction=np.array([approach_x, approach_y, 0.0]),
+            )
+            * source_rotation_tool_frame
+        )
 
         pre_pour_pose = self._pose_from_rotation(
-            x=pour_x,
-            y=pour_y,
-            z=pour_z,
-            rotation=base_rotation * source_rotation_tool_frame,
+            x=pour_x, y=pour_y, z=pour_z, rotation=base_rotation * held_rotation
         )
         pour_pose = self._pose_from_rotation(
-            x=pour_x,
-            y=pour_y,
-            z=pour_z,
-            rotation=tilted_rotation * source_rotation_tool_frame,
+            x=pour_x, y=pour_y, z=pour_z, rotation=tilted_rotation * held_rotation
         )
         return pre_pour_pose, pour_pose
+
+    def _turn_of_approach_onto_tilt_axis(
+        self,
+        *,
+        source_rotation_tool_frame: Rotation,
+        base_rotation: Rotation,
+        reach_direction: np.ndarray,
+    ) -> Rotation:
+        """
+        :param source_rotation_tool_frame: How the tool frame is turned in the frame of
+            the source container it holds.
+        :param base_rotation: How the upright source container is turned in the world
+            before it is tilted about its y axis.
+        :param reach_direction: The level direction from the robot towards the target
+            container, in the world frame.
+        :return: The turn of the source container about its upright z axis that lays
+            the level part of the arm's approach axis along the y axis the source is
+            tilted about, pointing away from the robot, so that the tilt turns the hand
+            about the axis it approached along; no turn if the hand approached along
+            the upright axis.
+        """
+        approach = source_rotation_tool_frame.apply(
+            self.arm.end_effector.approach_axis.to_np()[:3]
+        )
+        if math.hypot(approach[0], approach[1]) <= 1e-6:
+            return Rotation.identity()
+        approach_yaw = math.atan2(approach[1], approach[0])
+        turns_onto_the_y_axis = [
+            Rotation.from_euler("z", axis_yaw - approach_yaw)
+            for axis_yaw in (math.pi / 2, -math.pi / 2)
+        ]
+        return max(
+            turns_onto_the_y_axis,
+            key=lambda turn: float(
+                (base_rotation * turn).apply(approach) @ reach_direction
+            ),
+        )
 
     def _pose_from_rotation(
         self, *, x: float, y: float, z: float, rotation: Rotation
